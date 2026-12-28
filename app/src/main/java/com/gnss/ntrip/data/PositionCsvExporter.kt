@@ -32,7 +32,7 @@ object PositionCsvExporter {
     private const val SUB_FOLDER = "GnssNtrip"
 
     const val CSV_HEADER =
-        "Datum_UTC,Tid_UTC,Northing_SWEREF99TM,Easting_SWEREF99TM,Hojd_RH2000,Antal_Matningar,Losning,HDOP,VDOP,PDOP"
+        "Datum_UTC,Tid_UTC,Northing_SWEREF99TM,Easting_SWEREF99TM,Hojd_RH2000,Antal_Matningar,Losning,HDOP,VDOP,PDOP,GST_HRMS_m,GST_VRMS_m,Spridning_HRMS_m,Spridning_VRMS_m"
 
     private val dateFormatter: DateTimeFormatter =
         DateTimeFormatter.ofPattern("yyyy-MM-dd", Locale.US).withZone(ZoneOffset.UTC)
@@ -49,13 +49,19 @@ object PositionCsvExporter {
         fixLabel: String,
         hdop: Double?,
         vdop: Double?,
-        pdop: Double?
+        pdop: Double?,
+        gstHrmsM: Double? = null,
+        gstVrmsM: Double? = null
     ): String {
         val dateStr = formatDateUtc(timestampUtc)
         val timeStr = formatTimeUtc(timestampUtc)
         val hdopStr = hdop?.let { String.format(Locale.US, "%.2f", it) }.orEmpty()
         val vdopStr = vdop?.let { String.format(Locale.US, "%.2f", it) }.orEmpty()
         val pdopStr = pdop?.let { String.format(Locale.US, "%.2f", it) }.orEmpty()
+        val gstHrmsStr = gstHrmsM?.let { String.format(Locale.US, "%.4f", it) }.orEmpty()
+        val gstVrmsStr = gstVrmsM?.let { String.format(Locale.US, "%.4f", it) }.orEmpty()
+        val empHrmsStr = mean.hrmsMeters?.let { String.format(Locale.US, "%.4f", it) }.orEmpty()
+        val empVrmsStr = mean.vrmsMeters?.let { String.format(Locale.US, "%.4f", it) }.orEmpty()
 
         return buildString {
             append(dateStr).append(',')
@@ -67,7 +73,11 @@ object PositionCsvExporter {
             append(escapeCsvField(fixLabel)).append(',')
             append(hdopStr).append(',')
             append(vdopStr).append(',')
-            append(pdopStr)
+            append(pdopStr).append(',')
+            append(gstHrmsStr).append(',')
+            append(gstVrmsStr).append(',')
+            append(empHrmsStr).append(',')
+            append(empVrmsStr)
         }
     }
 
@@ -134,6 +144,8 @@ object PositionCsvExporter {
         hdop: Double?,
         vdop: Double?,
         pdop: Double?,
+        gstHrmsM: Double? = null,
+        gstVrmsM: Double? = null,
         timestampUtc: Instant = Instant.now()
     ): CsvSaveResult {
         val row = formatCsvRow(
@@ -142,7 +154,9 @@ object PositionCsvExporter {
             fixLabel = fixLabel,
             hdop = hdop,
             vdop = vdop,
-            pdop = pdop
+            pdop = pdop,
+            gstHrmsM = gstHrmsM,
+            gstVrmsM = gstVrmsM
         )
         val dateStr = formatDateUtc(timestampUtc)
         val timeStr = formatTimeUtc(timestampUtc)

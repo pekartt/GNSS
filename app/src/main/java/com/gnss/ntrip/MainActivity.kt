@@ -1087,6 +1087,7 @@ class MainActivity : AppCompatActivity() {
         }
 
         val dop = satelliteTracker.currentDop()
+        val gst = latestGst
         val fixLabel = latestFixQuality?.let { GgaData.fixQualityLabel(it) } ?: "Okänd"
 
         binding.btnSave.isEnabled = false
@@ -1099,7 +1100,9 @@ class MainActivity : AppCompatActivity() {
                         fixLabel = fixLabel,
                         hdop = dop.hdop,
                         vdop = dop.vdop,
-                        pdop = dop.pdop
+                        pdop = dop.pdop,
+                        gstHrmsM = gst?.hrmsMeters,
+                        gstVrmsM = gst?.vrmsMeters
                     )
                 }
             }

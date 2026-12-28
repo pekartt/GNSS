@@ -597,16 +597,33 @@ class GnssGeodesyTests {
 
         try {
             val t1 = Instant.parse("2026-12-28T07:45:12Z")
-            val avg1 = AveragedPosition(6580123.456, 674321.789, 25.321, 15)
-            val row1 = PositionCsvExporter.formatCsvRow(t1, avg1, "RTK Fix", 0.72, 1.15, 1.36)
+            val avg1 = AveragedPosition(
+                meanNorthing = 6580123.456,
+                meanEasting = 674321.789,
+                meanHeightRh2000 = 25.321,
+                sampleCount = 15,
+                stdDevNorthing = 0.006,
+                stdDevEasting = 0.008,
+                stdDevHeight = 0.018
+            )
+            val row1 = PositionCsvExporter.formatCsvRow(
+                timestampUtc = t1,
+                mean = avg1,
+                fixLabel = "RTK Fix",
+                hdop = 0.72,
+                vdop = 1.15,
+                pdop = 1.36,
+                gstHrmsM = 0.015,
+                gstVrmsM = 0.021
+            )
 
             // Första sparningen skapar filen med header + rad 1
             val existedFirst = PositionCsvExporter.appendToFile(tempFile, row1)
             assertFalse(existedFirst)
 
-            // Andra sparningen får INTE skriva över, utan bara lägga till rad 2
+            // Andra sparningen får INTE skriva över, utan bara lägga till rad 2 (utan GST/spridning)
             val t2 = Instant.parse("2026-12-28T07:46:30Z")
-            val avg2 = AveragedPosition(6580124.000, 674322.000, 25.400, 30)
+            val avg2 = AveragedPosition(6580124.000, 674322.000, 25.400, 1)
             val row2 = PositionCsvExporter.formatCsvRow(t2, avg2, "RTK Float", 1.10, 1.80, 2.11)
 
             val existedSecond = PositionCsvExporter.appendToFile(tempFile, row2)
@@ -615,8 +632,14 @@ class GnssGeodesyTests {
             val lines = tempFile.readLines(Charsets.UTF_8)
             assertEquals(3, lines.size)
             assertEquals(PositionCsvExporter.CSV_HEADER, lines[0])
-            assertEquals("2026-12-28,07:45:12,6580123.456,674321.789,25.321,15,RTK Fix,0.72,1.15,1.36", lines[1])
-            assertEquals("2026-12-28,07:46:30,6580124.000,674322.000,25.400,30,RTK Float,1.10,1.80,2.11", lines[2])
+            assertEquals(
+                "2026-12-28,07:45:12,6580123.456,674321.789,25.321,15,RTK Fix,0.72,1.15,1.36,0.0150,0.0210,0.0100,0.0180",
+                lines[1]
+            )
+            assertEquals(
+                "2026-12-28,07:46:30,6580124.000,674322.000,25.400,1,RTK Float,1.10,1.80,2.11,,,,",
+                lines[2]
+            )
         } finally {
             tempFile.delete()
         }
