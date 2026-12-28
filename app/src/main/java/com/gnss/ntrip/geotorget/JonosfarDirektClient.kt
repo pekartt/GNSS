@@ -48,6 +48,8 @@ data class JonosfarReading(
 object JonosfarDirektClient {
 
     const val DEFAULT_BASE_URL = "https://api.lantmateriet.se/iono/1.0"
+    const val SUCCESS_REFRESH_INTERVAL_MS = 15L * 60L * 1000L // 15 minuter efter lyckad hämtning
+    const val FAILURE_RETRY_INTERVAL_MS = 60L * 1000L         // 1 minut fallback-omförsök vid fel/offline
 
     const val EXPLANATION_LOW =
         "Mätosäkerheten ökar obetydligt (<15% i vertikalt) och möjligheten att få fixlösning påverkas inte."
@@ -55,6 +57,36 @@ object JonosfarDirektClient {
         "Mätosäkerheten ökar gradvis upp till 60 % och möjligheten att få fixlösning minskar gradvis."
     const val EXPLANATION_HIGH =
         "Mätningarna har låg tillförlitlighet och det är mycket svårt att få fixlösning."
+
+    /**
+     * Avgör om en automatisk hämtning från Jonosfär Direkt bör startas:
+     * - Efter lyckad hämtning: vänta 15 minuter.
+     * - Efter misslyckat försök (t.ex. offline): försök igen efter 1 minut som fallback.
+     * - När internet precis blir tillgängligt: hämta direkt om vi saknar mätvärde, senaste
+     *   försöket misslyckades eller om 15-minutersintervallet löpt ut.
+     */
+    fun shouldAutoFetch(
+        nowMs: Long,
+        lastSuccessMs: Long,
+        lastAttemptMs: Long,
+        lastAttemptFailed: Boolean,
+        isFetchInProgress: Boolean,
+        networkJustBecameAvailable: Boolean = false,
+        successIntervalMs: Long = SUCCESS_REFRESH_INTERVAL_MS,
+        failureRetryIntervalMs: Long = FAILURE_RETRY_INTERVAL_MS
+    ): Boolean {
+        if (isFetchInProgress) return false
+        if (lastAttemptMs <= 0L) return true
+        if (networkJustBecameAvailable) {
+            return lastSuccessMs <= 0L ||
+                lastAttemptFailed ||
+                (nowMs - lastSuccessMs) >= successIntervalMs
+        }
+        if (lastAttemptFailed) {
+            return (nowMs - lastAttemptMs) >= failureRetryIntervalMs
+        }
+        return (nowMs - lastSuccessMs) >= successIntervalMs
+    }
 
     fun buildLatestUrl(
         latitudeDeg: Double,
@@ -126,7 +158,7 @@ object JonosfarDirektClient {
                 connectTimeout = 10_000
                 readTimeout = 15_000
                 setRequestProperty("Accept", "application/json")
-                setRequestProperty("User-Agent", "GnssNtripApp/1.15")
+                setRequestProperty("User-Agent", "GnssNtripApp/1.16")
                 val rawCreds = "${settings.username}:${settings.password}".toByteArray(Charsets.UTF_8)
                 val b64 = Base64.getEncoder().encodeToString(rawCreds)
                 setRequestProperty("Authorization", "Basic $b64")

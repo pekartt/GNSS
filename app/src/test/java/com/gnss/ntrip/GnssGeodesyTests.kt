@@ -821,4 +821,90 @@ class GnssGeodesyTests {
         assertEquals(JonosfarLevel.HIGH, highEdge.level)
         assertEquals(JonosfarDirektClient.EXPLANATION_HIGH, highEdge.explanation)
     }
+
+    @Test
+    fun testJonosfarAutoFetchScheduleAndNetworkRecovery() {
+        val min = 60_000L
+        assertEquals(15L * min, JonosfarDirektClient.SUCCESS_REFRESH_INTERVAL_MS)
+        assertEquals(1L * min, JonosfarDirektClient.FAILURE_RETRY_INTERVAL_MS)
+
+        // 1. Aldrig hämtat tidigare -> hämta direkt
+        assertTrue(
+            JonosfarDirektClient.shouldAutoFetch(
+                nowMs = 1_000L,
+                lastSuccessMs = 0L,
+                lastAttemptMs = 0L,
+                lastAttemptFailed = false,
+                isFetchInProgress = false
+            )
+        )
+
+        // 2. Pågående hämtning -> starta aldrig dubblett
+        assertFalse(
+            JonosfarDirektClient.shouldAutoFetch(
+                nowMs = 1_000L,
+                lastSuccessMs = 0L,
+                lastAttemptMs = 0L,
+                lastAttemptFailed = false,
+                isFetchInProgress = true,
+                networkJustBecameAvailable = true
+            )
+        )
+
+        // 3. Första försöket misslyckades (t.ex. offline): vänta 1 min vid vanlig GGA,
+        //    men hämta DIREKT om internet blir tillgängligt efter t.ex. 10 sekunder
+        assertFalse(
+            JonosfarDirektClient.shouldAutoFetch(
+                nowMs = 1_000L + 10_000L,
+                lastSuccessMs = 0L,
+                lastAttemptMs = 1_000L,
+                lastAttemptFailed = true,
+                isFetchInProgress = false,
+                networkJustBecameAvailable = false
+            )
+        )
+        assertTrue(
+            JonosfarDirektClient.shouldAutoFetch(
+                nowMs = 1_000L + 10_000L,
+                lastSuccessMs = 0L,
+                lastAttemptMs = 1_000L,
+                lastAttemptFailed = true,
+                isFetchInProgress = false,
+                networkJustBecameAvailable = true
+            )
+        )
+        // Fallback-omförsök efter 1 minut
+        assertTrue(
+            JonosfarDirektClient.shouldAutoFetch(
+                nowMs = 1_000L + min,
+                lastSuccessMs = 0L,
+                lastAttemptMs = 1_000L,
+                lastAttemptFailed = true,
+                isFetchInProgress = false,
+                networkJustBecameAvailable = false
+            )
+        )
+
+        // 4. Efter lyckad hämtning: vänta 15 minuter (även vid nätverksbyte t.ex. WiFi->4G)
+        assertFalse(
+            JonosfarDirektClient.shouldAutoFetch(
+                nowMs = 10_000L + 14L * min,
+                lastSuccessMs = 10_000L,
+                lastAttemptMs = 10_000L,
+                lastAttemptFailed = false,
+                isFetchInProgress = false,
+                networkJustBecameAvailable = true
+            )
+        )
+        assertTrue(
+            JonosfarDirektClient.shouldAutoFetch(
+                nowMs = 10_000L + 15L * min,
+                lastSuccessMs = 10_000L,
+                lastAttemptMs = 10_000L,
+                lastAttemptFailed = false,
+                isFetchInProgress = false,
+                networkJustBecameAvailable = false
+            )
+        )
+    }
 }

@@ -5,6 +5,9 @@ import android.bluetooth.BluetoothAdapter
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.content.res.ColorStateList
+import android.net.ConnectivityManager
+import android.net.Network
+import android.net.NetworkCapabilities
 import android.os.Build
 import android.os.Bundle
 import android.text.Editable
@@ -97,8 +100,12 @@ class MainActivity : AppCompatActivity() {
     private var ortoFetchJob: Job? = null
 
     private var jonosfarFetchJob: Job? = null
-    private var lastJonosfarFetchMs: Long = 0L
+    private var lastJonosfarSuccessMs: Long = 0L
+    private var lastJonosfarAttemptMs: Long = 0L
+    private var lastJonosfarAttemptFailed: Boolean = false
     private var lastJonosfarReading: JonosfarReading? = null
+    private var connectivityManager: ConnectivityManager? = null
+    private var networkCallback: ConnectivityManager.NetworkCallback? = null
 
     private val blePermissionLauncher = registerForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions()
@@ -421,6 +428,47 @@ class MainActivity : AppCompatActivity() {
         binding.btnRefreshJonosfar.setOnClickListener {
             requestJonosfarUpdate(force = true)
         }
+        registerJonosfarNetworkCallback()
+    }
+
+    private fun registerJonosfarNetworkCallback() {
+        if (networkCallback != null) return
+        val cm = getSystemService(ConnectivityManager::class.java) ?: return
+        val cb = object : ConnectivityManager.NetworkCallback() {
+            override fun onAvailable(network: Network) {
+                runOnUiThread {
+                    if (!isDestroyed && !isFinishing) {
+                        requestJonosfarUpdate(force = false, networkJustBecameAvailable = true)
+                    }
+                }
+            }
+
+            override fun onCapabilitiesChanged(network: Network, caps: NetworkCapabilities) {
+                val hasValidatedInternet =
+                    caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) &&
+                        caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)
+                if (hasValidatedInternet) {
+                    runOnUiThread {
+                        if (!isDestroyed && !isFinishing) {
+                            requestJonosfarUpdate(force = false, networkJustBecameAvailable = true)
+                        }
+                    }
+                }
+            }
+        }
+        runCatching {
+            cm.registerDefaultNetworkCallback(cb)
+            connectivityManager = cm
+            networkCallback = cb
+        }
+    }
+
+    private fun unregisterJonosfarNetworkCallback() {
+        val cb = networkCallback ?: return
+        networkCallback = null
+        runCatching {
+            connectivityManager?.unregisterNetworkCallback(cb)
+        }
     }
 
     private fun updateJonosfarIdleUi() {
@@ -435,7 +483,10 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    private fun requestJonosfarUpdate(force: Boolean) {
+    private fun requestJonosfarUpdate(
+        force: Boolean,
+        networkJustBecameAvailable: Boolean = false
+    ) {
         val gt = settingsRepository.loadGeotorget()
         if (gt.username.isBlank() || gt.password.isBlank()) {
             if (force) {
@@ -461,12 +512,17 @@ class MainActivity : AppCompatActivity() {
 
         val now = System.currentTimeMillis()
         if (!force) {
-            if (jonosfarFetchJob?.isActive == true) return
-            if (lastJonosfarFetchMs > 0L && now - lastJonosfarFetchMs < JONOSFAR_REFRESH_INTERVAL_MS) {
-                return
-            }
+            val shouldFetch = JonosfarDirektClient.shouldAutoFetch(
+                nowMs = now,
+                lastSuccessMs = lastJonosfarSuccessMs,
+                lastAttemptMs = lastJonosfarAttemptMs,
+                lastAttemptFailed = lastJonosfarAttemptFailed,
+                isFetchInProgress = jonosfarFetchJob?.isActive == true,
+                networkJustBecameAvailable = networkJustBecameAvailable
+            )
+            if (!shouldFetch) return
         }
-        lastJonosfarFetchMs = now
+        lastJonosfarAttemptMs = now
         fetchJonosfar(gt, gga.latitudeDeg, gga.longitudeDeg)
     }
 
@@ -492,6 +548,8 @@ class MainActivity : AppCompatActivity() {
             binding.btnRefreshJonosfar.isEnabled = true
 
             result.onSuccess { reading ->
+                lastJonosfarSuccessMs = System.currentTimeMillis()
+                lastJonosfarAttemptFailed = false
                 lastJonosfarReading = reading
                 val timePart = reading.formattedTimeShort()
                     .takeIf { it.isNotBlank() }
@@ -512,12 +570,17 @@ class MainActivity : AppCompatActivity() {
                 binding.tvJonosfarValue.setTextColor(getColor(colorRes))
                 binding.tvJonosfarExplanation.text = reading.assessment.explanation
             }.onFailure { err ->
-                if (lastJonosfarReading == null) {
+                lastJonosfarAttemptFailed = true
+                val prev = lastJonosfarReading
+                if (prev == null) {
                     binding.tvJonosfarValue.text = getString(R.string.jonosfar_placeholder_value)
                     binding.tvJonosfarValue.setTextColor(getColor(R.color.danger))
+                    binding.tvJonosfarExplanation.text =
+                        "Jonosfär Direkt: ${err.message ?: "Kunde inte hämta data"}"
+                } else {
+                    binding.tvJonosfarExplanation.text =
+                        "${prev.assessment.explanation}\n(Uppdatering misslyckades: ${err.message ?: "ingen anslutning"})"
                 }
-                binding.tvJonosfarExplanation.text =
-                    "Jonosfär Direkt: ${err.message ?: "Kunde inte hämta data"}"
             }
         }
     }
@@ -1277,6 +1340,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun shutdownAllConnections() {
+        unregisterJonosfarNetworkCallback()
         ortoFetchJob?.cancel()
         jonosfarFetchJob?.cancel()
         bleGnssManager.disconnect()
@@ -1291,6 +1355,5 @@ class MainActivity : AppCompatActivity() {
     companion object {
         private const val BLE_SCAN_DURATION_MS = 15_000L
         private const val GGA_UPLINK_INTERVAL_MS = 2_000L
-        private const val JONOSFAR_REFRESH_INTERVAL_MS = 60_000L
     }
 }
