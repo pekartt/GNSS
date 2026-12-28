@@ -26,6 +26,7 @@ import com.gnss.ntrip.ble.BleGnssManager
 import com.gnss.ntrip.data.GeotorgetSettings
 import com.gnss.ntrip.data.NtripSettings
 import com.gnss.ntrip.data.PositionCsvExporter
+import com.gnss.ntrip.data.ScreenOrientationMode
 import com.gnss.ntrip.data.SettingsRepository
 import com.gnss.ntrip.databinding.ActivityMainBinding
 import com.gnss.ntrip.geodesy.GeodeticCoordinate
@@ -115,6 +116,7 @@ class MainActivity : AppCompatActivity() {
         setContentView(binding.root)
 
         settingsRepository = SettingsRepository(this)
+        applyScreenOrientation(settingsRepository.loadScreenOrientation())
         bleGnssManager = BleGnssManager(this)
         ntripClient = NtripClient(lifecycleScope)
 
@@ -122,6 +124,10 @@ class MainActivity : AppCompatActivity() {
         setupButtons()
         setupRadiusButtons()
         setupOrtofotoControls()
+    }
+
+    private fun applyScreenOrientation(mode: ScreenOrientationMode) {
+        requestedOrientation = mode.activityInfoMode
     }
 
     private fun loadGeoidModelAsync() {
@@ -310,6 +316,7 @@ class MainActivity : AppCompatActivity() {
     private fun showSettingsDialog() {
         val current = settingsRepository.load()
         val currentGeotorget = settingsRepository.loadGeotorget()
+        val currentOrientation = settingsRepository.loadScreenOrientation()
         val view = LayoutInflater.from(this).inflate(R.layout.dialog_settings, null)
 
         // NTRIP-fält
@@ -326,6 +333,19 @@ class MainActivity : AppCompatActivity() {
         val etGtUrl = view.findViewById<TextInputEditText>(R.id.etGeotorgetStacUrl)
         val etGtUser = view.findViewById<TextInputEditText>(R.id.etGeotorgetUsername)
         val etGtPass = view.findViewById<TextInputEditText>(R.id.etGeotorgetPassword)
+
+        // Skärmorientering
+        val spinnerOrientation = view.findViewById<Spinner>(R.id.spinnerScreenOrientation)
+        val orientationModes = ScreenOrientationMode.values().toList()
+        val orientationAdapter = ArrayAdapter(
+            this,
+            android.R.layout.simple_spinner_item,
+            orientationModes.map { it.label }
+        ).apply {
+            setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item)
+        }
+        spinnerOrientation.adapter = orientationAdapter
+        spinnerOrientation.setSelection(orientationModes.indexOf(currentOrientation).coerceAtLeast(0))
 
         etHost.setText(current.casterHost)
         etPort.setText(current.port.toString())
@@ -446,6 +466,8 @@ class MainActivity : AppCompatActivity() {
                     .ifBlank { GeotorgetSettings.DEFAULT_STAC_URL }
                 val gtUser = etGtUser.text?.toString().orEmpty().trim()
                 val gtPass = etGtPass.text?.toString().orEmpty()
+                val selectedOrientation = orientationModes.getOrNull(spinnerOrientation.selectedItemPosition)
+                    ?: ScreenOrientationMode.AUTO
 
                 if (host.isEmpty()) {
                     etHost.error = "Ange NTRIP caster"
@@ -472,6 +494,8 @@ class MainActivity : AppCompatActivity() {
                         password = gtPass
                     )
                 )
+                settingsRepository.saveScreenOrientation(selectedOrientation)
+                applyScreenOrientation(selectedOrientation)
 
                 fetchJob?.cancel()
                 updateOrtofotoIdleMessage()

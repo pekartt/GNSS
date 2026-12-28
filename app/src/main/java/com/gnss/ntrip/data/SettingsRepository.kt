@@ -1,6 +1,23 @@
 package com.gnss.ntrip.data
 
 import android.content.Context
+import android.content.pm.ActivityInfo
+
+enum class ScreenOrientationMode(
+    val key: String,
+    val label: String,
+    val activityInfoMode: Int
+) {
+    AUTO("auto", "Automatisk (följ enheten)", ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED),
+    PORTRAIT("portrait", "Stående (Porträtt)", ActivityInfo.SCREEN_ORIENTATION_SENSOR_PORTRAIT),
+    LANDSCAPE("landscape", "Liggande (Landskap)", ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE);
+
+    companion object {
+        fun fromKey(key: String?): ScreenOrientationMode {
+            return values().firstOrNull { it.key == key } ?: AUTO
+        }
+    }
+}
 
 data class NtripSettings(
     val casterHost: String = "nrtk-swepos.lm.se",
@@ -65,6 +82,16 @@ class SettingsRepository(context: Context) {
             .apply()
     }
 
+    fun loadScreenOrientation(): ScreenOrientationMode {
+        return ScreenOrientationMode.fromKey(prefs.getString(KEY_SCREEN_ORIENTATION, null))
+    }
+
+    fun saveScreenOrientation(mode: ScreenOrientationMode) {
+        prefs.edit()
+            .putString(KEY_SCREEN_ORIENTATION, mode.key)
+            .apply()
+    }
+
     fun saveCachedMountpoints(mountpoints: List<String>) {
         prefs.edit()
             .putString(KEY_CACHED_MOUNTPOINTS, mountpoints.joinToString("\n"))
@@ -88,5 +115,7 @@ class SettingsRepository(context: Context) {
         private const val KEY_GT_STAC_URL = "geotorget_stac_url"
         private const val KEY_GT_USERNAME = "geotorget_username"
         private const val KEY_GT_PASSWORD = "geotorget_password"
+
+        private const val KEY_SCREEN_ORIENTATION = "screen_orientation"
     }
 }

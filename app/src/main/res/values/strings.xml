@@ -54,4 +54,7 @@
     <string name="label_dop_solution">Lösning &amp; DOP (HDOP / VDOP / PDOP)</string>
     <string name="dop_solution_placeholder">Lösning: ---\nHDOP: ---  •  VDOP: ---  •  PDOP: ---</string>
     <string name="skyplot_title">Satelliter (Skyplot)</string>
+
+    <string name="section_screen_orientation">Skärmorientering</string>
+    <string name="hint_screen_orientation">Välj \'Automatisk\' eller \'Liggande\' t.ex. vid användning av surfplatta med tangentbord.</string>
 </resources>

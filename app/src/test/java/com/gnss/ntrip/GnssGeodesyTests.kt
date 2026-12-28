@@ -621,4 +621,24 @@ class GnssGeodesyTests {
             tempFile.delete()
         }
     }
+
+    @Test
+    fun testScreenOrientationModeMapping() {
+        assertEquals(
+            com.gnss.ntrip.data.ScreenOrientationMode.AUTO,
+            com.gnss.ntrip.data.ScreenOrientationMode.fromKey(null)
+        )
+        assertEquals(
+            com.gnss.ntrip.data.ScreenOrientationMode.AUTO,
+            com.gnss.ntrip.data.ScreenOrientationMode.fromKey("okand")
+        )
+        assertEquals(
+            com.gnss.ntrip.data.ScreenOrientationMode.PORTRAIT,
+            com.gnss.ntrip.data.ScreenOrientationMode.fromKey("portrait")
+        )
+        assertEquals(
+            com.gnss.ntrip.data.ScreenOrientationMode.LANDSCAPE,
+            com.gnss.ntrip.data.ScreenOrientationMode.fromKey("landscape")
+        )
+    }
 }
