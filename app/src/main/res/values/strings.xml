@@ -61,6 +61,9 @@
     <string name="target_title">Mål (SWEREF 99 TM)</string>
     <string name="hint_target_northing">Mål Northing (SWEREF 99 TM)</string>
     <string name="hint_target_easting">Mål Easting (SWEREF 99 TM)</string>
-    <string name="label_target_distance">Avstånd till mål (2D, ignorerar höjd)</string>
+    <string name="hint_target_height">Mål Höjd (RH 2000, valfritt)</string>
+    <string name="label_target_distance">Avstånd till mål (2D)</string>
     <string name="target_distance_placeholder">Ange mål-Northing och mål-Easting</string>
+    <string name="label_target_height_diff">Höjdskillnad från medelvärdet (RH 2000)</string>
+    <string name="target_height_diff_placeholder">Ange mål-höjd (RH 2000)</string>
 </resources>

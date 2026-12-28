@@ -105,6 +105,16 @@ class SettingsRepository(context: Context) {
             .apply()
     }
 
+    fun loadTargetHeight(): String {
+        return prefs.getString(KEY_TARGET_HEIGHT, "").orEmpty()
+    }
+
+    fun saveTargetHeight(heightRaw: String) {
+        prefs.edit()
+            .putString(KEY_TARGET_HEIGHT, heightRaw.trim())
+            .apply()
+    }
+
     fun saveCachedMountpoints(mountpoints: List<String>) {
         prefs.edit()
             .putString(KEY_CACHED_MOUNTPOINTS, mountpoints.joinToString("\n"))
@@ -133,5 +143,6 @@ class SettingsRepository(context: Context) {
 
         private const val KEY_TARGET_NORTHING = "target_northing"
         private const val KEY_TARGET_EASTING = "target_easting"
+        private const val KEY_TARGET_HEIGHT = "target_height"
     }
 }

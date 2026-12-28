@@ -682,5 +682,24 @@ class GnssGeodesyTests {
         assertEquals(270.0, close.bearingDeg, 1e-9)
         assertEquals("V", close.compassDirection())
         assertTrue(close.formatDistanceSummary().contains("25.0 cm"))
+
+        // Höjdskillnad (målhöjd − medelvärde) inklusive negativa höjder
+        assertEquals(
+            -1.25,
+            com.gnss.ntrip.geodesy.TargetDistanceCalculator.parseCoordinate("-1,25")!!,
+            1e-9
+        )
+        val dhHigher = com.gnss.ntrip.geodesy.TargetDistanceCalculator.computeHeightDiff(25.100, 25.450)
+        assertEquals(0.350, dhHigher, 1e-9)
+        assertTrue(com.gnss.ntrip.geodesy.TargetDistanceCalculator.formatHeightDiff(dhHigher).contains("+0.350 m"))
+        assertTrue(com.gnss.ntrip.geodesy.TargetDistanceCalculator.formatHeightDiff(dhHigher).contains("mål högre"))
+
+        val dhLower = com.gnss.ntrip.geodesy.TargetDistanceCalculator.computeHeightDiff(25.100, 22.600)
+        assertEquals(-2.500, dhLower, 1e-9)
+        assertTrue(com.gnss.ntrip.geodesy.TargetDistanceCalculator.formatHeightDiff(dhLower).contains("-2.500 m"))
+        assertTrue(com.gnss.ntrip.geodesy.TargetDistanceCalculator.formatHeightDiff(dhLower).contains("mål lägre"))
+
+        val dhSame = com.gnss.ntrip.geodesy.TargetDistanceCalculator.computeHeightDiff(10.0, 10.0)
+        assertTrue(com.gnss.ntrip.geodesy.TargetDistanceCalculator.formatHeightDiff(dhSame).contains("samma höjd"))
     }
 }

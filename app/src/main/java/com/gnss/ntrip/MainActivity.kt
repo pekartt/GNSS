@@ -136,8 +136,10 @@ class MainActivity : AppCompatActivity() {
 
     private fun setupTargetControls() {
         val (savedN, savedE) = settingsRepository.loadTargetCoordinates()
+        val savedH = settingsRepository.loadTargetHeight()
         binding.etTargetNorthing.setText(savedN)
         binding.etTargetEasting.setText(savedE)
+        binding.etTargetHeight.setText(savedH)
 
         val watcher = object : TextWatcher {
             override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) = Unit
@@ -147,43 +149,75 @@ class MainActivity : AppCompatActivity() {
                     binding.etTargetNorthing.text?.toString().orEmpty(),
                     binding.etTargetEasting.text?.toString().orEmpty()
                 )
+                settingsRepository.saveTargetHeight(
+                    binding.etTargetHeight.text?.toString().orEmpty()
+                )
                 updateTargetDistanceUi()
             }
         }
         binding.etTargetNorthing.addTextChangedListener(watcher)
         binding.etTargetEasting.addTextChangedListener(watcher)
+        binding.etTargetHeight.addTextChangedListener(watcher)
         updateTargetDistanceUi()
     }
 
     private fun updateTargetDistanceUi() {
+        val mean = positionAverager.current()
+
+        // 1. 2D-avstånd i SWEREF 99 TM (påverkas aldrig av höjd)
         val rawN = binding.etTargetNorthing.text?.toString().orEmpty()
         val rawE = binding.etTargetEasting.text?.toString().orEmpty()
 
-        if (rawN.isBlank() || rawE.isBlank()) {
-            binding.etTargetDistance.setText(R.string.target_distance_placeholder)
-            return
+        when {
+            rawN.isBlank() || rawE.isBlank() -> {
+                binding.etTargetDistance.setText(R.string.target_distance_placeholder)
+            }
+            else -> {
+                val targetN = TargetDistanceCalculator.parseCoordinate(rawN)
+                val targetE = TargetDistanceCalculator.parseCoordinate(rawE)
+                when {
+                    targetN == null || targetE == null ->
+                        binding.etTargetDistance.setText("Ogiltiga målkoordinater")
+                    mean == null ->
+                        binding.etTargetDistance.setText("Väntar på medelvärde…")
+                    else -> {
+                        val offset = TargetDistanceCalculator.compute2d(
+                            meanNorthing = mean.meanNorthing,
+                            meanEasting = mean.meanEasting,
+                            targetNorthing = targetN,
+                            targetEasting = targetE
+                        )
+                        binding.etTargetDistance.setText(offset.formatDistanceSummary())
+                    }
+                }
+            }
         }
 
-        val targetN = TargetDistanceCalculator.parseCoordinate(rawN)
-        val targetE = TargetDistanceCalculator.parseCoordinate(rawE)
-        if (targetN == null || targetE == null) {
-            binding.etTargetDistance.setText("Ogiltiga målkoordinater")
-            return
+        // 2. Höjdskillnad i RH 2000 (beräknas separat från 2D-avståndet)
+        val rawH = binding.etTargetHeight.text?.toString().orEmpty()
+        when {
+            rawH.isBlank() -> {
+                binding.etTargetHeightDiff.setText(R.string.target_height_diff_placeholder)
+            }
+            else -> {
+                val targetH = TargetDistanceCalculator.parseCoordinate(rawH)
+                when {
+                    targetH == null ->
+                        binding.etTargetHeightDiff.setText("Ogiltig målhöjd")
+                    mean == null ->
+                        binding.etTargetHeightDiff.setText("Väntar på medelvärde…")
+                    else -> {
+                        val diffH = TargetDistanceCalculator.computeHeightDiff(
+                            meanHeightRh2000 = mean.meanHeightRh2000,
+                            targetHeightRh2000 = targetH
+                        )
+                        binding.etTargetHeightDiff.setText(
+                            TargetDistanceCalculator.formatHeightDiff(diffH)
+                        )
+                    }
+                }
+            }
         }
-
-        val mean = positionAverager.current()
-        if (mean == null) {
-            binding.etTargetDistance.setText("Väntar på medelvärde…")
-            return
-        }
-
-        val offset = TargetDistanceCalculator.compute2d(
-            meanNorthing = mean.meanNorthing,
-            meanEasting = mean.meanEasting,
-            targetNorthing = targetN,
-            targetEasting = targetE
-        )
-        binding.etTargetDistance.setText(offset.formatDistanceSummary())
     }
 
     private fun loadGeoidModelAsync() {

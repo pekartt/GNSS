@@ -80,4 +80,32 @@ object TargetDistanceCalculator {
             bearingDeg = bearing
         )
     }
+
+    /**
+     * Beräknar höjdskillnaden (målhöjd − medelvärdeshöjd i RH 2000).
+     * Positivt värde innebär att målet ligger högre än medelvärdet.
+     */
+    fun computeHeightDiff(meanHeightRh2000: Double, targetHeightRh2000: Double): Double {
+        return targetHeightRh2000 - meanHeightRh2000
+    }
+
+    fun formatHeightDiff(deltaHeightMeters: Double): String {
+        val absDiff = kotlin.math.abs(deltaHeightMeters)
+        val relation = when {
+            absDiff < 0.0005 -> "samma höjd"
+            deltaHeightMeters > 0.0 -> "mål högre"
+            else -> "mål lägre"
+        }
+        return if (absDiff < 1.0 && absDiff >= 0.0005) {
+            String.format(
+                Locale.US,
+                "ΔH: %+.3f m (%+.1f cm, %s)",
+                deltaHeightMeters,
+                deltaHeightMeters * 100.0,
+                relation
+            )
+        } else {
+            String.format(Locale.US, "ΔH: %+.3f m (%s)", deltaHeightMeters, relation)
+        }
+    }
 }
