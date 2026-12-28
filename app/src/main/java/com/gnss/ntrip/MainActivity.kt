@@ -36,8 +36,10 @@ import com.gnss.ntrip.geodesy.Swen17GeoidModel
 import com.gnss.ntrip.geodesy.Sweref99TmConverter
 import com.gnss.ntrip.geodesy.TargetDistanceCalculator
 import com.gnss.ntrip.geotorget.GeotorgetStacClient
+import com.gnss.ntrip.gnss.AveragedPosition
 import com.gnss.ntrip.gnss.GgaData
 import com.gnss.ntrip.gnss.GnssSatelliteTracker
+import com.gnss.ntrip.gnss.GstData
 import com.gnss.ntrip.gnss.NmeaLineAssembler
 import com.gnss.ntrip.gnss.NmeaParser
 import com.gnss.ntrip.gnss.PositionAverager
@@ -77,6 +79,9 @@ class MainActivity : AppCompatActivity() {
 
     @Volatile
     private var latestFixQuality: Int? = null
+
+    @Volatile
+    private var latestGst: GstData? = null
 
     private var lastGgaSentToNtripMs: Long = 0L
     private var totalRtcmBytes: Long = 0L
@@ -754,6 +759,7 @@ class MainActivity : AppCompatActivity() {
         nmeaAssembler.clear()
         satelliteTracker.clear()
         latestFixQuality = null
+        latestGst = null
         runOnUiThread {
             binding.skyplotView.clear()
             binding.etDopSolution.setText(R.string.dop_solution_placeholder)
@@ -903,7 +909,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     // -------------------------------------------------------------------------
-    // 4. NMEA-hantering (GGA, GSA, GSV), SWEREF 99 TM + RH 2000 samt medelvärden
+    // 4. NMEA-hantering (GGA, GSA, GSV, GST), SWEREF 99 TM + RH 2000 samt medelvärden
     // -------------------------------------------------------------------------
 
     private fun handleIncomingNmeaSentence(sentence: String) {
@@ -916,6 +922,13 @@ class MainActivity : AppCompatActivity() {
         val ggaFixOnly = NmeaParser.parseGgaFixQuality(sentence)
         if (ggaFixOnly != null) {
             latestFixQuality = ggaFixOnly
+            runOnUiThread { updateDopSolutionUi() }
+            return
+        }
+
+        val gst = NmeaParser.parseGst(sentence)
+        if (gst != null) {
+            latestGst = gst
             runOnUiThread { updateDopSolutionUi() }
             return
         }
@@ -957,9 +970,35 @@ class MainActivity : AppCompatActivity() {
         val vdopStr = dop.vdop?.let { String.format(Locale.US, "%.2f", it) } ?: "---"
         val pdopStr = dop.pdop?.let { String.format(Locale.US, "%.2f", it) } ?: "---"
 
+        val gst = latestGst
+        val precisionLine = when {
+            gst?.hrmsMeters != null && gst.vrmsMeters != null ->
+                "Precision (GST 1σ): H ±${NmeaParser.formatAccuracyMeters(gst.hrmsMeters!!)}  •  V ±${NmeaParser.formatAccuracyMeters(gst.vrmsMeters!!)}"
+            gst?.hrmsMeters != null ->
+                "Precision (GST 1σ): H ±${NmeaParser.formatAccuracyMeters(gst.hrmsMeters!!)}"
+            gst?.vrmsMeters != null ->
+                "Precision (GST 1σ): V ±${NmeaParser.formatAccuracyMeters(gst.vrmsMeters!!)}"
+            else ->
+                "Precision (GST 1σ): ---"
+        }
+
         binding.etDopSolution.setText(
-            "Lösning: $fixLabel$modeSuffix\nHDOP: $hdopStr  •  VDOP: $vdopStr  •  PDOP: $pdopStr"
+            "Lösning: $fixLabel$modeSuffix\nHDOP: $hdopStr  •  VDOP: $vdopStr  •  PDOP: $pdopStr\n$precisionLine"
         )
+    }
+
+    private fun updatePlotSpreadUi(avg: AveragedPosition?) {
+        val hrms = avg?.hrmsMeters
+        val vrms = avg?.vrmsMeters
+        val sdN = avg?.stdDevNorthing
+        val sdE = avg?.stdDevEasting
+        if (avg == null || hrms == null || vrms == null || sdN == null || sdE == null) {
+            binding.tvPlotSpread.setText(R.string.plot_spread_placeholder)
+            return
+        }
+        binding.tvPlotSpread.text =
+            "Faktisk spridning (1σ, n=${avg.sampleCount}): H ±${NmeaParser.formatAccuracyMeters(hrms)}  •  V ±${NmeaParser.formatAccuracyMeters(vrms)}\n" +
+                "σN ±${NmeaParser.formatAccuracyMeters(sdN)}  •  σE ±${NmeaParser.formatAccuracyMeters(sdE)}"
     }
 
     private fun handleIncomingGga(gga: GgaData) {
@@ -1000,6 +1039,7 @@ class MainActivity : AppCompatActivity() {
             binding.etHeight.setText(String.format(Locale.US, "%.3f m", avg.meanHeightRh2000))
             binding.btnSave.isEnabled = avg.sampleCount > 0
             updateDopSolutionUi()
+            updatePlotSpreadUi(avg)
 
             binding.positionPlotView.addPoint(
                 northing = pos.northing,
@@ -1090,6 +1130,7 @@ class MainActivity : AppCompatActivity() {
         binding.etNorthing.setText(R.string.coord_placeholder)
         binding.etEasting.setText(R.string.coord_placeholder)
         binding.etHeight.setText(R.string.coord_placeholder)
+        updatePlotSpreadUi(null)
         updateTargetDistanceUi()
 
         val fixInfo = latestGga?.let { "${it.fixQualityLabel()} (${it.satellites} sat)" } ?: "Väntar på GNSS-data"

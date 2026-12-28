@@ -702,4 +702,60 @@ class GnssGeodesyTests {
         val dhSame = com.gnss.ntrip.geodesy.TargetDistanceCalculator.computeHeightDiff(10.0, 10.0)
         assertTrue(com.gnss.ntrip.geodesy.TargetDistanceCalculator.formatHeightDiff(dhSame).contains("samma höjd"))
     }
+
+    @Test
+    fun testNmeaGstParserAndAccuracyFormatting() {
+        val gstSentence = withNmeaChecksum("GNGST,123519.00,0.025,0.012,0.009,45.0,0.009,0.012,0.021")
+        val gst = NmeaParser.parseGst(gstSentence)
+        assertNotNull(gst)
+        assertEquals("GN", gst!!.talker)
+        assertEquals(0.009, gst.latStdM!!, 1e-9)
+        assertEquals(0.012, gst.lonStdM!!, 1e-9)
+        assertEquals(0.021, gst.altStdM!!, 1e-9)
+        // sqrt(0.009^2 + 0.012^2) = 0.015 m (1.5 cm)
+        assertEquals(0.015, gst.hrmsMeters!!, 1e-9)
+        assertEquals(0.021, gst.vrmsMeters!!, 1e-9)
+
+        assertEquals("0.8 cm", NmeaParser.formatAccuracyMeters(0.008))
+        assertEquals("1.5 cm", NmeaParser.formatAccuracyMeters(0.015))
+        assertEquals("1.45 m", NmeaParser.formatAccuracyMeters(1.45))
+
+        val gpGst = withNmeaChecksum("GPGST,123520.00,0.50,1.20,0.80,10.0,0.60,0.80,1.50")
+        val parsedGp = NmeaParser.parseGst(gpGst)
+        assertNotNull(parsedGp)
+        assertEquals(1.0, parsedGp!!.hrmsMeters!!, 1e-9)
+        assertEquals("1.00 m", NmeaParser.formatAccuracyMeters(parsedGp.hrmsMeters!!))
+    }
+
+    @Test
+    fun testPositionAveragerEmpiricalSpread() {
+        val avg = PositionAverager()
+        // Första provet -> ingen standardavvikelse än (kräver minst 2)
+        val r1 = avg.addSample(Sweref99TmPosition(6580000.000, 674000.000, 25.000, 48.0, 23.0))
+        assertNull(r1.stdDevNorthing)
+        assertNull(r1.hrmsMeters)
+        assertNull(r1.vrmsMeters)
+
+        // Symmetriska prover med stora SWEREF 99 TM-koordinater (Welford ska vara numeriskt exakt)
+        // N: 0, +0.02, -0.02 -> stickprovs-std = 0.02 m (2.0 cm)
+        // E: 0, +0.00, +0.00 -> std = 0.0 m; lägg +0.02 och -0.02 för N & E:
+        avg.reset()
+        avg.addSample(Sweref99TmPosition(6580123.000, 674321.000, 25.000, 48.0, 23.0))
+        avg.addSample(Sweref99TmPosition(6580123.020, 674321.040, 25.060, 48.06, 23.0))
+        val r3 = avg.addSample(Sweref99TmPosition(6580122.980, 674320.960, 24.940, 47.94, 23.0))
+
+        assertEquals(3, r3.sampleCount)
+        assertEquals(6580123.000, r3.meanNorthing, 1e-9)
+        assertEquals(674321.000, r3.meanEasting, 1e-9)
+        assertEquals(25.000, r3.meanHeightRh2000, 1e-9)
+        // Stickprovs-std för [-a, 0, +a] är sqrt((2a^2)/2) = a
+        assertEquals(0.020, r3.stdDevNorthing!!, 1e-9)
+        assertEquals(0.040, r3.stdDevEasting!!, 1e-9)
+        assertEquals(0.060, r3.stdDevHeight!!, 1e-9)
+        assertEquals(hypot(0.020, 0.040), r3.hrmsMeters!!, 1e-9)
+        assertEquals(0.060, r3.vrmsMeters!!, 1e-9)
+
+        avg.reset()
+        assertNull(avg.current())
+    }
 }

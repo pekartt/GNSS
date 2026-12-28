@@ -257,7 +257,7 @@
                             android:fontFamily="monospace"
                             android:inputType="textMultiLine|textNoSuggestions"
                             android:lineSpacingExtra="3dp"
-                            android:minLines="2"
+                            android:minLines="3"
                             android:text="@string/dop_solution_placeholder"
                             android:textColor="@color/text_primary"
                             android:textIsSelectable="true"
@@ -319,6 +319,17 @@
                         android:textColor="@color/text_primary"
                         android:textSize="15sp"
                         android:textStyle="bold" />
+
+                    <TextView
+                        android:id="@+id/tvPlotSpread"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="4dp"
+                        android:fontFamily="monospace"
+                        android:lineSpacingExtra="2dp"
+                        android:text="@string/plot_spread_placeholder"
+                        android:textColor="@color/text_secondary"
+                        android:textSize="12sp" />
 
                     <com.gnss.ntrip.ui.PositionPlotView
                         android:id="@+id/positionPlotView"

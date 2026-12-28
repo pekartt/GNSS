@@ -299,6 +299,52 @@ object NmeaParser {
         )
     }
 
+    /**
+     * Tolkar NMEA-0183 GST-meningar ($GNGST, $GPGST, $GLGST, $GAGST, $GBGST)
+     * med mottagarens beräknade 1σ-standardavvikelse i latitud, longitud och höjd.
+     */
+    fun parseGst(sentence: String): GstData? {
+        val fields = extractFields(sentence) ?: return null
+        if (fields.size < 9) return null
+
+        val header = fields[0]
+        if (!header.endsWith("GST") || header.length < 5) return null
+        val talker = header.substring(0, 2).uppercase()
+
+        val rmsRange = fields[2].trim().toDoubleOrNull()
+        val semiMajorM = fields[3].trim().toDoubleOrNull()
+        val semiMinorM = fields[4].trim().toDoubleOrNull()
+        val orientationDeg = fields[5].trim().toDoubleOrNull()
+        val latStdM = fields[6].trim().toDoubleOrNull()?.takeIf { it >= 0.0 && it.isFinite() }
+        val lonStdM = fields[7].trim().toDoubleOrNull()?.takeIf { it >= 0.0 && it.isFinite() }
+        val altStdM = fields[8].trim().toDoubleOrNull()?.takeIf { it >= 0.0 && it.isFinite() }
+
+        if (latStdM == null && lonStdM == null && altStdM == null) return null
+
+        return GstData(
+            talker = talker,
+            utcTime = fields[1],
+            rmsRangeM = rmsRange,
+            semiMajorM = semiMajorM,
+            semiMinorM = semiMinorM,
+            orientationDeg = orientationDeg,
+            latStdM = latStdM,
+            lonStdM = lonStdM,
+            altStdM = altStdM
+        )
+    }
+
+    /**
+     * Formaterar ett noggrannhets-/spridningsmått i meter som cm (< 1 m) eller m (>= 1 m).
+     */
+    fun formatAccuracyMeters(meters: Double): String {
+        return if (meters < 1.0) {
+            String.format(java.util.Locale.US, "%.1f cm", meters * 100.0)
+        } else {
+            String.format(java.util.Locale.US, "%.2f m", meters)
+        }
+    }
+
     private fun parseNmeaCoordinate(raw: String, hemisphere: String): Double? {
         if (raw.isEmpty() || hemisphere.isEmpty()) return null
         val dotIdx = raw.indexOf('.')
@@ -314,6 +360,29 @@ object NmeaParser {
         }
         return decimal
     }
+}
+
+/**
+ * Representerar en tolkad NMEA-0183 GST-mening (GNSS Pseudorange Error Statistics).
+ */
+data class GstData(
+    val talker: String,
+    val utcTime: String,
+    val rmsRangeM: Double?,
+    val semiMajorM: Double?,
+    val semiMinorM: Double?,
+    val orientationDeg: Double?,
+    val latStdM: Double?,
+    val lonStdM: Double?,
+    val altStdM: Double?
+) {
+    /** Horisontell 1σ-precision (HRMS = sqrt(σ_lat² + σ_lon²)) i meter. */
+    val hrmsMeters: Double?
+        get() = if (latStdM != null && lonStdM != null) kotlin.math.hypot(latStdM, lonStdM) else null
+
+    /** Vertikal 1σ-precision (VRMS = σ_h) i meter. */
+    val vrmsMeters: Double?
+        get() = altStdM
 }
 
 /**

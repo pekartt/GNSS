@@ -51,8 +51,9 @@
     <string name="btn_zoom_out">Zooma −</string>
 
     <string name="btn_save">Spara</string>
-    <string name="label_dop_solution">Lösning &amp; DOP (HDOP / VDOP / PDOP)</string>
-    <string name="dop_solution_placeholder">Lösning: ---\nHDOP: ---  •  VDOP: ---  •  PDOP: ---</string>
+    <string name="label_dop_solution">Lösning, DOP &amp; precision (GST)</string>
+    <string name="dop_solution_placeholder">Lösning: ---\nHDOP: ---  •  VDOP: ---  •  PDOP: ---\nPrecision (GST 1σ): ---</string>
+    <string name="plot_spread_placeholder">Faktisk spridning (1σ): --- (kräver minst 2 mätningar)</string>
     <string name="skyplot_title">Satelliter (Skyplot)</string>
 
     <string name="section_screen_orientation">Skärmorientering</string>
