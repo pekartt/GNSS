@@ -87,7 +87,9 @@ class BleGnssManager(private val context: Context) {
             return
         }
 
-        discoveredDevices.clear()
+        synchronized(discoveredDevices) {
+            discoveredDevices.clear()
+        }
         val callback = object : ScanCallback() {
             override fun onScanResult(callbackType: Int, result: ScanResult) {
                 addResult(result)
@@ -105,23 +107,23 @@ class BleGnssManager(private val context: Context) {
                 val dev = result.device ?: return
                 val address = dev.address ?: return
                 val rawName = result.scanRecord?.deviceName ?: dev.name
-                val existingName = discoveredDevices[address]?.name
-                val name = when {
-                    !rawName.isNullOrBlank() -> rawName.trim()
-                    !existingName.isNullOrBlank() && existingName != UNKNOWN_DEVICE_NAME -> existingName
-                    else -> UNKNOWN_DEVICE_NAME
+                val snapshot = synchronized(discoveredDevices) {
+                    val existingName = discoveredDevices[address]?.name
+                    val name = when {
+                        !rawName.isNullOrBlank() -> rawName.trim()
+                        !existingName.isNullOrBlank() && existingName != UNKNOWN_DEVICE_NAME -> existingName
+                        else -> UNKNOWN_DEVICE_NAME
+                    }
+                    // LinkedHashMap behåller alltid ursprunglig upptäcktsordning vid uppdatering av befintlig nyckel
+                    discoveredDevices[address] = BleDeviceItem(
+                        name = name,
+                        address = address,
+                        rssi = result.rssi,
+                        device = dev
+                    )
+                    discoveredDevices.values.toList()
                 }
-                discoveredDevices[address] = BleDeviceItem(
-                    name = name,
-                    address = address,
-                    rssi = result.rssi,
-                    device = dev
-                )
-                val sorted = discoveredDevices.values.sortedWith(
-                    compareBy<BleDeviceItem> { it.name == UNKNOWN_DEVICE_NAME }
-                        .thenByDescending { it.rssi }
-                )
-                onDevicesUpdated(sorted)
+                onDevicesUpdated(snapshot)
             }
         }
 
