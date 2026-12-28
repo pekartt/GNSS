@@ -1,0 +1,492 @@
+package com.gnss.ntrip
+
+import com.gnss.ntrip.geodesy.GeodeticCoordinate
+import com.gnss.ntrip.geodesy.Swen17GeoidModel
+import com.gnss.ntrip.geodesy.Sweref99TmConverter
+import com.gnss.ntrip.geodesy.Sweref99TmPosition
+import com.gnss.ntrip.geotorget.CogRangeReader
+import com.gnss.ntrip.geotorget.GeotorgetStacClient
+import com.gnss.ntrip.geotorget.RangeByteSource
+import com.gnss.ntrip.gnss.NmeaLineAssembler
+import com.gnss.ntrip.gnss.NmeaParser
+import com.gnss.ntrip.gnss.PositionAverager
+import com.gnss.ntrip.gnss.Rtcm3Parser
+import com.gnss.ntrip.ntrip.SourcetableParser
+import com.gnss.ntrip.ui.OrtofotoMapView
+import com.gnss.ntrip.ui.PlottedPoint
+import com.gnss.ntrip.ui.PositionPlotView
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import java.io.File
+import java.io.FileInputStream
+import kotlin.math.hypot
+
+class GnssGeodesyTests {
+
+    @Test
+    fun testSweref99TmProjectionControlPoints() {
+        // Lantmäteriet / välkända kontrollpunkter (rundtur och referensvärden)
+        // 1. Centralmeridian 15°E vid 60°N -> Easting måste vara exakt 500000.000 m
+        val (n60, e60) = Sweref99TmConverter.geodeticToSweref99Tm(60.0, 15.0)
+        assertEquals(500000.0, e60, 0.0001)
+        assertEquals(6651411.1902, n60, 0.001)
+
+        // 2. Rundtur (framåt + invers) för Stockholm, Göteborg och Kiruna (< 0,1 mm fel)
+        val points = listOf(
+            Pair(59.3293235, 18.0685808), // Stockholm
+            Pair(57.7088700, 11.9745600), // Göteborg
+            Pair(67.8557995, 20.2252821), // Kiruna
+            Pair(55.6050000, 13.0038000)  // Malmö
+        )
+        for ((lat, lon) in points) {
+            val (n, e) = Sweref99TmConverter.geodeticToSweref99Tm(lat, lon)
+            val (latBack, lonBack) = Sweref99TmConverter.sweref99TmToGeodetic(n, e)
+            assertEquals(lat, latBack, 1e-8)
+            assertEquals(lon, lonBack, 1e-8)
+        }
+    }
+
+    @Test
+    fun testWgs84ToSweref99Shift() {
+        // ITRF2014/WGS 84 vid epok 2026.5 -> SWEREF 99 ska flytta Stockholm ca 0,9 m sydväst
+        val wgs84 = GeodeticCoordinate(59.3293, 18.0686, 50.0)
+        val sweref99 = Sweref99TmConverter.wgs84ToSweref99(wgs84, epochYear = 2026.5)
+
+        val (nWgs, eWgs) = Sweref99TmConverter.geodeticToSweref99Tm(wgs84.latitudeDeg, wgs84.longitudeDeg)
+        val (nSw, eSw) = Sweref99TmConverter.geodeticToSweref99Tm(sweref99.latitudeDeg, sweref99.longitudeDeg)
+
+        val dN = nSw - nWgs
+        val dE = eSw - eWgs
+        val horizShift = hypot(dN, dE)
+        assertTrue("Förväntade negativ dN, fick $dN", dN < -0.4 && dN > -0.9)
+        assertTrue("Förväntade negativ dE, fick $dE", dE < -0.4 && dE > -0.9)
+        assertTrue("Förväntade horisontell skillnad ~0.9 m, fick $horizShift", horizShift in 0.75..1.10)
+    }
+
+    @Test
+    fun testSwen17Rh2000GeoidModel() {
+        val assetFile = File("src/main/assets/${Swen17GeoidModel.ASSET_FILE_NAME}")
+        assertTrue("Geoidgridfilen saknas: ${assetFile.absolutePath}", assetFile.exists())
+
+        val model = FileInputStream(assetFile).use { Swen17GeoidModel.loadFromStream(it) }
+
+        val stockholmN = model.getGeoidUndulation(59.3293, 18.0686)
+        assertNotNull(stockholmN)
+        assertEquals(23.0127, stockholmN!!, 0.001)
+
+        val gothenburgN = model.getGeoidUndulation(57.7089, 11.9746)
+        assertNotNull(gothenburgN)
+        assertEquals(35.7635, gothenburgN!!, 0.001)
+
+        val rh2000 = model.ellipsoidalToRh2000(59.3293, 18.0686, 50.0)
+        assertNotNull(rh2000)
+        assertEquals(50.0 - 23.0127, rh2000!!, 0.001)
+
+        // Utanför Sverige -> null
+        assertNull(model.getGeoidUndulation(40.0, -74.0))
+    }
+
+    @Test
+    fun testNmeaGgaParserAndAssembler() {
+        val sentence = "\$GNGGA,123519.00,5919.7610,N,01804.1160,E,4,12,0.7,25.40,M,23.01,M,1.0,0000*61"
+        // Verifiera med korrekt beräknad checksumma
+        val body = sentence.substring(1, sentence.indexOf('*'))
+        val checksum = body.fold(0) { acc, c -> acc xor c.code }
+        val validSentence = "\$$body*%02X".format(checksum)
+
+        val assembler = NmeaLineAssembler()
+        val part1 = validSentence.substring(0, 20).toByteArray(Charsets.US_ASCII)
+        val part2 = (validSentence.substring(20) + "\r\n").toByteArray(Charsets.US_ASCII)
+        assertTrue(assembler.append(part1).isEmpty())
+        val lines = assembler.append(part2)
+        assertEquals(1, lines.size)
+
+        val gga = NmeaParser.parseGga(lines[0])
+        assertNotNull(gga)
+        assertEquals(59.0 + 19.7610 / 60.0, gga!!.latitudeDeg, 1e-7)
+        assertEquals(18.0 + 4.1160 / 60.0, gga.longitudeDeg, 1e-7)
+        assertEquals(4, gga.fixQuality)
+        assertTrue(gga.isDifferentiallyCorrected)
+        assertEquals(25.40, gga.altitudeMsl, 1e-6)
+        assertEquals(23.01, gga.geoidSeparation!!, 1e-6)
+        assertEquals(48.41, gga.ellipsoidalHeight, 1e-6)
+    }
+
+    @Test
+    fun testSourcetableParser() {
+        val sample = """
+            SOURCETABLE 200 OK
+            CAS;nrtk-swepos.lm.se;80;SWEPOS;Lantmateriet;0;SWE;60.67;17.14;0.0.0.0;0;
+            STR;MSM_GNSS;Stockholm;RTCM 3.2;1005(10),1074(1),1084(1),1094(1),1124(1);2;GPS+GLO+GAL+BDS;SWEPOS;SWE;60.67;17.14;1;1;TRIMBLE;none;B;N;9600;
+            STR;RTCM3_GNSS;Sverige;RTCM 3.1;1004(1),1012(1);2;GPS+GLO;SWEPOS;SWE;60.67;17.14;1;1;TRIMBLE;none;B;N;4800;
+            ENDSOURCETABLE
+        """.trimIndent()
+
+        val list = SourcetableParser.parse(sample)
+        assertEquals(2, list.size)
+        assertEquals("MSM_GNSS", list[0].mountpoint)
+        assertEquals("RTCM 3.2", list[0].format)
+        assertEquals("GPS+GLO+GAL+BDS", list[0].navSystem)
+        assertTrue(list[0].nmeaRequired)
+        assertEquals("RTCM3_GNSS", list[1].mountpoint)
+    }
+
+    @Test
+    fun testPositionAveragerAndReset() {
+        val avg = PositionAverager()
+        assertNull(avg.current())
+
+        val p1 = Sweref99TmPosition(6580000.0, 674000.0, 10.0, 33.0, 23.0)
+        val p2 = Sweref99TmPosition(6580002.0, 674004.0, 14.0, 37.0, 23.0)
+        avg.addSample(p1)
+        val r2 = avg.addSample(p2)
+
+        assertEquals(2, r2.sampleCount)
+        assertEquals(6580001.0, r2.meanNorthing, 1e-9)
+        assertEquals(674002.0, r2.meanEasting, 1e-9)
+        assertEquals(12.0, r2.meanHeightRh2000, 1e-9)
+
+        avg.reset()
+        assertNull(avg.current())
+
+        val r3 = avg.addSample(Sweref99TmPosition(6580010.0, 674010.0, 20.0, 43.0, 23.0))
+        assertEquals(1, r3.sampleCount)
+        assertEquals(6580010.0, r3.meanNorthing, 1e-9)
+        assertEquals(674010.0, r3.meanEasting, 1e-9)
+        assertEquals(20.0, r3.meanHeightRh2000, 1e-9)
+    }
+
+    @Test
+    fun testRtcm3FrameCrcAndParsing() {
+        // Bygg ett minimalt giltigt RTCM 3-paket (meddelandetyp 1074 = 0x432, 4 bytes payload)
+        val payload = byteArrayOf(0x43, 0x20, 0x00, 0x00)
+        val header = byteArrayOf(0xD3.toByte(), 0x00, payload.size.toByte())
+        val withoutCrc = header + payload
+        val crc = Rtcm3Parser.crc24q(withoutCrc, 0, withoutCrc.size)
+        val frame = withoutCrc + byteArrayOf(
+            ((crc ushr 16) and 0xFF).toByte(),
+            ((crc ushr 8) and 0xFF).toByte(),
+            (crc and 0xFF).toByte()
+        )
+
+        val parser = Rtcm3Parser()
+        val msgs = parser.feed(frame)
+        assertEquals(1, msgs.size)
+        assertEquals(1074, msgs[0].messageType)
+        assertEquals(4, msgs[0].payloadLength)
+    }
+
+    @Test
+    fun testPositionPlotRadiusAndFiltering() {
+        val meanN = 6580000.0
+        val meanE = 674000.0
+
+        val pts = listOf(
+            PlottedPoint(meanN + 0.02, meanE + 0.01),  // ~2.2 cm (inom 3 cm)
+            PlottedPoint(meanN - 0.08, meanE + 0.00),  // 8 cm (inom 10 cm)
+            PlottedPoint(meanN + 0.40, meanE - 0.20),  // ~44.7 cm (inom 50 cm)
+            PlottedPoint(meanN + 3.00, meanE + 4.00)   // 5.0 m (på gränsen av 5 m)
+        )
+
+        assertEquals(1, PositionPlotView.countPointsInside(pts, meanN, meanE, 0.03))
+        assertEquals(2, PositionPlotView.countPointsInside(pts, meanN, meanE, 0.10))
+        assertEquals(3, PositionPlotView.countPointsInside(pts, meanN, meanE, 0.50))
+        assertEquals(3, PositionPlotView.countPointsInside(pts, meanN, meanE, 1.0))
+        assertEquals(4, PositionPlotView.countPointsInside(pts, meanN, meanE, 5.0))
+
+        // Normaliserad offset för punkt mitt på östra halvan (r = 0.50 m, dE = +0.25 m, dN = 0)
+        val norm = PositionPlotView.normalizedOffsetInsideCircle(
+            PlottedPoint(meanN, meanE + 0.25),
+            meanN,
+            meanE,
+            0.50
+        )
+        assertNotNull(norm)
+        assertEquals(0.5, norm!!.first, 1e-9)
+        assertEquals(0.0, norm.second, 1e-9)
+
+        // Punkt utanför cirkeln -> null
+        assertNull(
+            PositionPlotView.normalizedOffsetInsideCircle(
+                PlottedPoint(meanN + 1.5, meanE),
+                meanN,
+                meanE,
+                1.0
+            )
+        )
+
+        assertEquals("3 cm", PositionPlotView.formatRadius(0.03))
+        assertEquals("10 cm", PositionPlotView.formatRadius(0.10))
+        assertEquals("50 cm", PositionPlotView.formatRadius(0.50))
+        assertEquals("1 m", PositionPlotView.formatRadius(1.0))
+        assertEquals("50 m", PositionPlotView.formatRadius(50.0))
+    }
+
+    @Test
+    fun testGeotorgetStacSelectionAndPixelMapping() {
+        val searchUrl = GeotorgetStacClient.buildSearchUrl(
+            "https://api.lantmateriet.se/stac-bild/v1/",
+            59.315,
+            18.05
+        )
+        assertTrue(searchUrl.startsWith("https://api.lantmateriet.se/stac-bild/v1/search?bbox="))
+
+        // Realistiskt Lantmäteriet STAC-svar med både betald orto-dsm-cog och avgiftsfri orto-o2-2025/2023
+        val sampleJson = """
+            {
+              "type": "FeatureCollection",
+              "features": [
+                {
+                  "id": "2025_o2-657_67_7525",
+                  "collection": "orto-dsm-cog",
+                  "properties": {
+                    "flygar": 2026,
+                    "upplosning": 0.25,
+                    "spektraltyp": "rgbi",
+                    "proj:code": "EPSG:3006"
+                  },
+                  "assets": {
+                    "data": {
+                      "href": "https://dl1.lantmateriet.se/bild/data/orto/orto-yhm/2025_o2/o2025_o2-657_67_7525.tif",
+                      "proj:code": "EPSG:3006",
+                      "proj:bbox": [672500.0, 6577500.0, 675000.0, 6580000.0]
+                    }
+                  }
+                },
+                {
+                  "id": "o65775_6725_25_mr23",
+                  "collection": "orto-o2-2023",
+                  "properties": {
+                    "flygar": 2023,
+                    "upplosning": 0.16,
+                    "spektraltyp": "rgbi",
+                    "proj:code": "EPSG:3006"
+                  },
+                  "assets": {
+                    "data": {
+                      "href": "https://dl1.lantmateriet.se/bild/data/orto/se0_16m_sweref/2023_O2/o65775_6725_25_mr23.tif",
+                      "proj:code": "EPSG:3006",
+                      "proj:bbox": [672500.0, 6577500.0, 675000.0, 6580000.0]
+                    }
+                  }
+                },
+                {
+                  "id": "o65775_6725_25_mr25",
+                  "collection": "orto-o2-2025",
+                  "properties": {
+                    "flygar": 2025,
+                    "upplosning": 0.16,
+                    "spektraltyp": "rgbi",
+                    "proj:code": "EPSG:3006"
+                  },
+                  "assets": {
+                    "data": {
+                      "href": "https://dl1.lantmateriet.se/bild/data/orto/se0_16m_sweref/2025_O2/o65775_6725_25_mr25.tif",
+                      "proj:code": "EPSG:3006",
+                      "proj:bbox": [672500.0, 6577500.0, 675000.0, 6580000.0]
+                    }
+                  }
+                }
+              ]
+            }
+        """.trimIndent()
+
+        val selected = GeotorgetStacClient.selectBestOrtofotoItem(
+            searchJson = sampleJson,
+            targetNorthing = 6578800.0,
+            targetEasting = 673600.0
+        )
+        assertNotNull(selected)
+        // Ska ha filtrerat bort betalda orto-dsm-cog och valt nyaste avgiftsfria 2025-ortofotot
+        assertEquals("o65775_6725_25_mr25", selected!!.id)
+        assertEquals(2025, selected.flygar)
+        assertEquals(0.16, selected.resolutionM, 1e-6)
+
+        // Kontrollera linjär SWEREF 99 TM -> pixelmappning i OrtofotoMapView
+        val centerPx = OrtofotoMapView.sweref99TmToPixel(
+            northing = 6580060.0,
+            easting = 674060.0,
+            minEasting = 674000.0,
+            minNorthing = 6580000.0,
+            maxEasting = 674120.0,
+            maxNorthing = 6580120.0,
+            rectLeft = 10f,
+            rectTop = 20f,
+            rectSize = 200f
+        )
+        assertNotNull(centerPx)
+        assertEquals(110f, centerPx!!.first, 0.01f)
+        assertEquals(120f, centerPx.second, 0.01f)
+
+        // Flyttat medelvärde (+30 m öst, +30 m nord -> 75% åt höger, 25% uppifrån)
+        val movedPx = OrtofotoMapView.sweref99TmToPixel(
+            northing = 6580090.0,
+            easting = 674090.0,
+            minEasting = 674000.0,
+            minNorthing = 6580000.0,
+            maxEasting = 674120.0,
+            maxNorthing = 6580120.0,
+            rectLeft = 10f,
+            rectTop = 20f,
+            rectSize = 200f
+        )
+        assertNotNull(movedPx)
+        assertEquals(160f, movedPx!!.first, 0.01f)
+        assertEquals(70f, movedPx.second, 0.01f)
+
+        // Utanför bildens BBOX -> kläms till kanten med marginal
+        val clampedPx = OrtofotoMapView.sweref99TmToClampedPixel(
+            northing = 6580500.0,
+            easting = 674500.0,
+            minEasting = 674000.0,
+            minNorthing = 6580000.0,
+            maxEasting = 674120.0,
+            maxNorthing = 6580120.0,
+            rectLeft = 10f,
+            rectTop = 20f,
+            rectSize = 200f,
+            insetPx = 10f
+        )
+        assertNotNull(clampedPx)
+        assertEquals(200f, clampedPx!!.first, 0.01f)
+        assertEquals(30f, clampedPx.second, 0.01f)
+    }
+
+    @Test
+    fun testCogRangeReaderDeflateRgbiPredictor2() {
+        // Bygg en minimal Deflate-komprimerad 4-kanals RGBI tiled GeoTIFF (32×32 px, 2×2 tiles om 16×16)
+        // med Predictor = 2 (horisontell differens), precis som Lantmäteriets Ortofoto Nedladdning COG.
+        val tiffBytes = buildSyntheticRgbiCogTiff()
+        val source = object : RangeByteSource {
+            override fun readRange(offset: Long, length: Int): ByteArray {
+                val start = offset.toInt().coerceIn(0, tiffBytes.size)
+                val end = (offset + length).toInt().coerceIn(start, tiffBytes.size)
+                return tiffBytes.copyOfRange(start, end)
+            }
+        }
+
+        // Läs ut hela rutan i SWEREF 99 TM (672500..672532, 6577500..6577532)
+        val raster = CogRangeReader.readSweref99TmCrop(
+            source = source,
+            fileMinEasting = 672500.0,
+            fileMinNorthing = 6577500.0,
+            fileMaxEasting = 672532.0,
+            fileMaxNorthing = 6577532.0,
+            reqMinEasting = 672500.0,
+            reqMinNorthing = 6577500.0,
+            reqMaxEasting = 672532.0,
+            reqMaxNorthing = 6577532.0,
+            outWidth = 32,
+            outHeight = 32
+        )
+
+        assertEquals(32, raster.width)
+        assertEquals(32, raster.height)
+        // Övre vänstra rutan (tile 0,0) = röd (200, 30, 40)
+        assertEquals(0xFFC81E28.toInt(), raster.argbPixels[2 * 32 + 2])
+        // Övre högra rutan (tile 1,0) = grön (20, 180, 60)
+        assertEquals(0xFF14B43C.toInt(), raster.argbPixels[2 * 32 + 20])
+        // Nedre vänstra rutan (tile 0,1) = blå (30, 50, 210)
+        assertEquals(0xFF1E32D2.toInt(), raster.argbPixels[20 * 32 + 2])
+        // Nedre högra rutan (tile 1,1) = gul (220, 200, 10)
+        assertEquals(0xFFDCC80A.toInt(), raster.argbPixels[20 * 32 + 20])
+    }
+
+    private fun buildSyntheticRgbiCogTiff(): ByteArray {
+        val tw = 16
+        val th = 16
+        val spp = 4
+        val tileColors = arrayOf(
+            intArrayOf(200, 30, 40, 128),  // tile (0,0)
+            intArrayOf(20, 180, 60, 128),  // tile (1,0)
+            intArrayOf(30, 50, 210, 128),  // tile (0,1)
+            intArrayOf(220, 200, 10, 128)  // tile (1,1)
+        )
+
+        val compressedTiles = tileColors.map { rgba ->
+            val raw = ByteArray(tw * th * spp)
+            for (y in 0 until th) {
+                for (x in 0 until tw) {
+                    val idx = (y * tw + x) * spp
+                    for (c in 0 until spp) {
+                        raw[idx + c] = rgba[c].toByte()
+                    }
+                }
+            }
+            // Applicera TIFF Predictor = 2 (horisontell differens) baklänges per rad
+            val rowStride = tw * spp
+            for (y in 0 until th) {
+                val rs = y * rowStride
+                for (x in (rowStride - 1) downTo spp) {
+                    raw[rs + x] = ((raw[rs + x].toInt() - raw[rs + x - spp].toInt()) and 0xFF).toByte()
+                }
+            }
+            val deflater = java.util.zip.Deflater()
+            deflater.setInput(raw)
+            deflater.finish()
+            val out = java.io.ByteArrayOutputStream()
+            val buf = ByteArray(1024)
+            while (!deflater.finished()) {
+                val n = deflater.deflate(buf)
+                out.write(buf, 0, n)
+            }
+            deflater.end()
+            out.toByteArray()
+        }
+
+        // Classic Little-Endian TIFF med 11 IFD-poster
+        val entryCount = 11
+        val ifdOffset = 8
+        val afterIfd = ifdOffset + 2 + entryCount * 12 + 4
+        val bpsOffset = afterIfd                  // 4 shorts = 8 bytes
+        val offsetsArrayPos = bpsOffset + 8       // 4 longs = 16 bytes
+        val countsArrayPos = offsetsArrayPos + 16 // 4 longs = 16 bytes
+        val tileDataStart = countsArrayPos + 16
+
+        val tileOffsets = IntArray(4)
+        var cursor = tileDataStart
+        for (i in 0 until 4) {
+            tileOffsets[i] = cursor
+            cursor += compressedTiles[i].size
+        }
+
+        val bb = java.nio.ByteBuffer.allocate(cursor).order(java.nio.ByteOrder.LITTLE_ENDIAN)
+        bb.put('I'.code.toByte()).put('I'.code.toByte())
+        bb.putShort(42)
+        bb.putInt(ifdOffset)
+
+        bb.putShort(entryCount.toShort())
+        fun putEntry(tag: Int, type: Int, count: Int, valueOrOffset: Int) {
+            bb.putShort(tag.toShort())
+            bb.putShort(type.toShort())
+            bb.putInt(count)
+            bb.putInt(valueOrOffset)
+        }
+        putEntry(256, 4, 1, 32)             // ImageWidth
+        putEntry(257, 4, 1, 32)             // ImageLength
+        putEntry(258, 3, 4, bpsOffset)      // BitsPerSample = [8,8,8,8]
+        putEntry(259, 3, 1, 8)              // Compression = Deflate
+        putEntry(277, 3, 1, 4)              // SamplesPerPixel = 4 (RGBI)
+        putEntry(284, 3, 1, 1)              // PlanarConfiguration = Chunky
+        putEntry(317, 3, 1, 2)              // Predictor = Horizontal differencing
+        putEntry(322, 4, 1, tw)             // TileWidth
+        putEntry(323, 4, 1, th)             // TileLength
+        putEntry(324, 4, 4, offsetsArrayPos)// TileOffsets
+        putEntry(325, 4, 4, countsArrayPos) // TileByteCounts
+        bb.putInt(0) // Next IFD = 0
+
+        // BitsPerSample
+        repeat(4) { bb.putShort(8) }
+        // TileOffsets
+        tileOffsets.forEach { bb.putInt(it) }
+        // TileByteCounts
+        compressedTiles.forEach { bb.putInt(it.size) }
+        // Tile payloads
+        compressedTiles.forEach { bb.put(it) }
+
+        return bb.array()
+    }
+}

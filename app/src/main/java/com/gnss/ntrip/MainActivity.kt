@@ -1,0 +1,884 @@
+package com.gnss.ntrip
+
+import android.Manifest
+import android.bluetooth.BluetoothAdapter
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.content.res.ColorStateList
+import android.os.Build
+import android.os.Bundle
+import android.view.LayoutInflater
+import android.view.View
+import android.widget.ArrayAdapter
+import android.widget.Button
+import android.widget.ListView
+import android.widget.ProgressBar
+import android.widget.Spinner
+import android.widget.TextView
+import android.widget.Toast
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.appcompat.app.AlertDialog
+import androidx.appcompat.app.AppCompatActivity
+import androidx.core.content.ContextCompat
+import androidx.lifecycle.lifecycleScope
+import com.gnss.ntrip.ble.BleDeviceItem
+import com.gnss.ntrip.ble.BleGnssManager
+import com.gnss.ntrip.data.GeotorgetSettings
+import com.gnss.ntrip.data.NtripSettings
+import com.gnss.ntrip.data.SettingsRepository
+import com.gnss.ntrip.databinding.ActivityMainBinding
+import com.gnss.ntrip.geodesy.GeodeticCoordinate
+import com.gnss.ntrip.geodesy.Swen17GeoidModel
+import com.gnss.ntrip.geodesy.Sweref99TmConverter
+import com.gnss.ntrip.geotorget.GeotorgetStacClient
+import com.gnss.ntrip.gnss.GgaData
+import com.gnss.ntrip.gnss.NmeaLineAssembler
+import com.gnss.ntrip.gnss.NmeaParser
+import com.gnss.ntrip.gnss.PositionAverager
+import com.gnss.ntrip.gnss.Rtcm3Parser
+import com.gnss.ntrip.ntrip.NtripClient
+import com.gnss.ntrip.ntrip.NtripMountpoint
+import com.google.android.material.button.MaterialButton
+import com.google.android.material.dialog.MaterialAlertDialogBuilder
+import com.google.android.material.textfield.TextInputEditText
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.util.Locale
+
+class MainActivity : AppCompatActivity() {
+
+    private lateinit var binding: ActivityMainBinding
+    private lateinit var settingsRepository: SettingsRepository
+    private lateinit var bleGnssManager: BleGnssManager
+    private lateinit var ntripClient: NtripClient
+
+    private val nmeaAssembler = NmeaLineAssembler()
+    private val rtcm3Parser = Rtcm3Parser()
+    private val positionAverager = PositionAverager()
+
+    @Volatile
+    private var geoidModel: Swen17GeoidModel? = null
+
+    @Volatile
+    private var geoidLoadError: String? = null
+
+    @Volatile
+    private var latestGga: GgaData? = null
+
+    private var lastGgaSentToNtripMs: Long = 0L
+    private var totalRtcmBytes: Long = 0L
+    private var totalRtcmFrames: Long = 0L
+    private var lastRtcmStationId: Int? = null
+    private var lastRtcmUiUpdateMs: Long = 0L
+
+    private val ortoHalfSpansMeters = doubleArrayOf(5.0, 10.0, 15.0, 30.0, 60.0, 150.0, 300.0, 600.0)
+    private var ortoZoomIndex: Int = 2 // Standard: 15 m halvradie (30 × 30 m)
+    private var ortoFetchJob: Job? = null
+
+    private val blePermissionLauncher = registerForActivityResult(
+        ActivityResultContracts.RequestMultiplePermissions()
+    ) { grants ->
+        val allGranted = grants.values.all { it }
+        if (allGranted) {
+            ensureBluetoothEnabledAndScan()
+        } else {
+            Toast.makeText(
+                this,
+                "Bluetooth-behörighet krävs för att söka och ansluta till BLE-enheter.",
+                Toast.LENGTH_LONG
+            ).show()
+        }
+    }
+
+    private val enableBluetoothLauncher = registerForActivityResult(
+        ActivityResultContracts.StartActivityForResult()
+    ) {
+        if (bleGnssManager.isBluetoothEnabled()) {
+            showBleScanDialog()
+        } else {
+            Toast.makeText(this, "Bluetooth aktiverades inte.", Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        binding = ActivityMainBinding.inflate(layoutInflater)
+        setContentView(binding.root)
+
+        settingsRepository = SettingsRepository(this)
+        bleGnssManager = BleGnssManager(this)
+        ntripClient = NtripClient(lifecycleScope)
+
+        loadGeoidModelAsync()
+        setupButtons()
+        setupRadiusButtons()
+        setupOrtofotoControls()
+    }
+
+    private fun loadGeoidModelAsync() {
+        lifecycleScope.launch(Dispatchers.IO) {
+            val result = runCatching { Swen17GeoidModel.loadFromAssets(applicationContext) }
+            geoidModel = result.getOrNull()
+            geoidLoadError = result.exceptionOrNull()?.let { it.message ?: it.javaClass.simpleName }
+            withContext(Dispatchers.Main) {
+                binding.tvGeoidInfo.text = when {
+                    geoidModel != null -> "Geoidmodell: SWEN17_RH2000 laddad (54°–70°N, 10°–25°E)"
+                    else -> "Geoidmodell: Laddningsfel (${geoidLoadError ?: "okänt fel"})"
+                }
+            }
+        }
+    }
+
+    private fun setupButtons() {
+        binding.btnSettings.setOnClickListener {
+            showSettingsDialog()
+        }
+
+        binding.btnBluetooth.setOnClickListener {
+            requestBlePermissionsAndScan()
+        }
+
+        binding.btnNtrip.setOnClickListener {
+            toggleNtripConnection()
+        }
+
+        binding.btnOrtofoto.setOnClickListener {
+            requestManualOrtofotoUpdate()
+        }
+
+        binding.btnReset.setOnClickListener {
+            resetAverages()
+        }
+
+        binding.btnExit.setOnClickListener {
+            exitApplication()
+        }
+    }
+
+    private fun setupRadiusButtons() {
+        val radiusButtons: List<Pair<MaterialButton, Double>> = listOf(
+            binding.btnRadius3cm to 0.03,
+            binding.btnRadius10cm to 0.10,
+            binding.btnRadius50cm to 0.50,
+            binding.btnRadius1m to 1.0,
+            binding.btnRadius5m to 5.0,
+            binding.btnRadius10m to 10.0,
+            binding.btnRadius50m to 50.0
+        )
+
+        fun applySelection(selectedRadius: Double) {
+            binding.positionPlotView.radiusMeters = selectedRadius
+            val selectedBg = ColorStateList.valueOf(getColor(R.color.primary))
+            val unselectedBg = ColorStateList.valueOf(getColor(R.color.surface))
+            val selectedText = getColor(android.R.color.white)
+            val unselectedText = getColor(R.color.primary)
+
+            for ((button, radius) in radiusButtons) {
+                val isSelected = radius == selectedRadius
+                button.backgroundTintList = if (isSelected) selectedBg else unselectedBg
+                button.setTextColor(if (isSelected) selectedText else unselectedText)
+            }
+        }
+
+        for ((button, radius) in radiusButtons) {
+            button.setOnClickListener { applySelection(radius) }
+        }
+
+        // Standardradie 1 m vid start
+        applySelection(1.0)
+    }
+
+    private fun setupOrtofotoControls() {
+        updateOrtofotoIdleMessage()
+
+        binding.btnOrtoZoomIn.setOnClickListener {
+            if (ortoZoomIndex > 0) {
+                ortoZoomIndex--
+                val span = (ortoHalfSpansMeters[ortoZoomIndex] * 2.0).toInt()
+                if (binding.ortofotoMapView.currentTile() != null) {
+                    val cur = positionAverager.current()
+                    if (cur != null) {
+                        fetchOrtofoto(cur.meanNorthing, cur.meanEasting)
+                    }
+                } else {
+                    Toast.makeText(this, "Utsnitt: ${span}×${span} m", Toast.LENGTH_SHORT).show()
+                }
+            }
+        }
+
+        binding.btnOrtoZoomOut.setOnClickListener {
+            if (ortoZoomIndex < ortoHalfSpansMeters.lastIndex) {
+                ortoZoomIndex++
+                val span = (ortoHalfSpansMeters[ortoZoomIndex] * 2.0).toInt()
+                if (binding.ortofotoMapView.currentTile() != null) {
+                    val cur = positionAverager.current()
+                    if (cur != null) {
+                        fetchOrtofoto(cur.meanNorthing, cur.meanEasting)
+                    }
+                } else {
+                    Toast.makeText(this, "Utsnitt: ${span}×${span} m", Toast.LENGTH_SHORT).show()
+                }
+            }
+        }
+    }
+
+    private fun requestManualOrtofotoUpdate() {
+        val cur = positionAverager.current()
+        if (cur == null) {
+            Toast.makeText(this, "Väntar på GNSS-position först.", Toast.LENGTH_SHORT).show()
+            return
+        }
+        val gt = settingsRepository.loadGeotorget()
+        if (!gt.hasCredentials) {
+            Toast.makeText(this, "Ange inloggning för Geotorget under Inställningar.", Toast.LENGTH_LONG).show()
+            showSettingsDialog()
+            return
+        }
+        fetchOrtofoto(cur.meanNorthing, cur.meanEasting)
+    }
+
+    private fun updateOrtofotoIdleMessage() {
+        val gt = settingsRepository.loadGeotorget()
+        if (binding.ortofotoMapView.currentTile() == null) {
+            binding.ortofotoMapView.setStatusMessage(
+                if (gt.hasCredentials) {
+                    "Tryck på 'Ortofoto' för att hämta ortofoto i SWEREF 99 TM"
+                } else {
+                    "Ange inloggning till Geotorget under Inställningar för Ortofoto Nedladdning (SWEREF 99 TM)"
+                }
+            )
+        }
+    }
+
+    private fun fetchOrtofoto(centerNorthing: Double, centerEasting: Double) {
+        val gt = settingsRepository.loadGeotorget()
+        if (!gt.hasCredentials) {
+            binding.ortofotoMapView.setStatusMessage("Ange användarnamn och lösenord till Geotorget i Inställningar")
+            return
+        }
+
+        val halfSpan = ortoHalfSpansMeters[ortoZoomIndex]
+        ortoFetchJob?.cancel()
+        binding.progressOrtofoto.visibility = View.VISIBLE
+        binding.btnOrtofoto.isEnabled = false
+        if (binding.ortofotoMapView.currentTile() == null) {
+            binding.ortofotoMapView.setStatusMessage("Hämtar ortofoto från Geotorget STAC (SWEREF 99 TM)…")
+        }
+
+        ortoFetchJob = lifecycleScope.launch {
+            val result = GeotorgetStacClient.fetchOrtofoto(
+                settings = gt,
+                centerNorthing = centerNorthing,
+                centerEasting = centerEasting,
+                halfSpanMeters = halfSpan
+            )
+            binding.progressOrtofoto.visibility = View.GONE
+            binding.btnOrtofoto.isEnabled = true
+
+            result.onSuccess { tile ->
+                binding.ortofotoMapView.setTile(tile)
+                val latest = positionAverager.current()
+                if (latest != null) {
+                    binding.ortofotoMapView.setMeanPosition(latest.meanNorthing, latest.meanEasting)
+                }
+            }.onFailure { err ->
+                binding.ortofotoMapView.setStatusMessage(
+                    "Ortofoto: ${err.message ?: "Kunde inte hämtas från Geotorget"}"
+                )
+            }
+        }
+    }
+
+    // -------------------------------------------------------------------------
+    // 1. Inställningar-dialog (NTRIP + Lantmäteriet Geotorget STAC)
+    // -------------------------------------------------------------------------
+
+    private fun showSettingsDialog() {
+        val current = settingsRepository.load()
+        val currentGeotorget = settingsRepository.loadGeotorget()
+        val view = LayoutInflater.from(this).inflate(R.layout.dialog_settings, null)
+
+        // NTRIP-fält
+        val etHost = view.findViewById<TextInputEditText>(R.id.etCasterHost)
+        val etPort = view.findViewById<TextInputEditText>(R.id.etCasterPort)
+        val etUser = view.findViewById<TextInputEditText>(R.id.etUsername)
+        val etPass = view.findViewById<TextInputEditText>(R.id.etPassword)
+        val btnFetch = view.findViewById<Button>(R.id.btnFetchStations)
+        val progress = view.findViewById<ProgressBar>(R.id.progressStations)
+        val spinner = view.findViewById<Spinner>(R.id.spinnerStation)
+        val tvStatus = view.findViewById<TextView>(R.id.tvStationStatus)
+
+        // Geotorget-fält (Ortofoto Nedladdning STAC i SWEREF 99 TM)
+        val etGtUrl = view.findViewById<TextInputEditText>(R.id.etGeotorgetStacUrl)
+        val etGtUser = view.findViewById<TextInputEditText>(R.id.etGeotorgetUsername)
+        val etGtPass = view.findViewById<TextInputEditText>(R.id.etGeotorgetPassword)
+
+        etHost.setText(current.casterHost)
+        etPort.setText(current.port.toString())
+        etUser.setText(current.username)
+        etPass.setText(current.password)
+
+        etGtUrl.setText(currentGeotorget.stacUrl)
+        etGtUser.setText(currentGeotorget.username)
+        etGtPass.setText(currentGeotorget.password)
+
+        // Fyll NTRIP-listrutan med tidigare sparade/cachade stationer tills nya hämtas
+        val stationIds = mutableListOf<String>()
+        val stationLabels = mutableListOf<String>()
+
+        fun populateSpinner(mountpoints: List<NtripMountpoint>?, fallbackNames: List<String>, selectedName: String) {
+            stationIds.clear()
+            stationLabels.clear()
+
+            if (!mountpoints.isNullOrEmpty()) {
+                for (mp in mountpoints) {
+                    stationIds.add(mp.mountpoint)
+                    stationLabels.add(mp.displayLabel())
+                }
+            } else {
+                for (name in fallbackNames) {
+                    if (name.isNotBlank() && !stationIds.contains(name)) {
+                        stationIds.add(name)
+                        stationLabels.add(name)
+                    }
+                }
+            }
+
+            if (selectedName.isNotBlank() && !stationIds.contains(selectedName)) {
+                stationIds.add(0, selectedName)
+                stationLabels.add(0, selectedName)
+            }
+
+            if (stationIds.isEmpty()) {
+                stationIds.add("")
+                stationLabels.add("(Inga stationer hämtade ännu)")
+            }
+
+            val adapter = ArrayAdapter(
+                this,
+                android.R.layout.simple_spinner_item,
+                stationLabels
+            ).apply {
+                setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item)
+            }
+            spinner.adapter = adapter
+
+            val idx = stationIds.indexOf(selectedName)
+            if (idx >= 0) {
+                spinner.setSelection(idx)
+            }
+        }
+
+        val cached = settingsRepository.loadCachedMountpoints()
+        populateSpinner(null, cached, current.mountpoint)
+
+        var fetchJob: Job? = null
+        fun fetchStations() {
+            val host = etHost.text?.toString().orEmpty().trim()
+            val port = etPort.text?.toString()?.trim()?.toIntOrNull() ?: 80
+            val user = etUser.text?.toString().orEmpty().trim()
+            val pass = etPass.text?.toString().orEmpty()
+            val currentlySelected = stationIds.getOrNull(spinner.selectedItemPosition).orEmpty()
+                .ifBlank { current.mountpoint }
+
+            if (host.isEmpty()) {
+                tvStatus.text = "Ange en NTRIP-caster först."
+                return
+            }
+
+            fetchJob?.cancel()
+            progress.visibility = View.VISIBLE
+            btnFetch.isEnabled = false
+            tvStatus.text = "Hämtar tillgängliga stationer från $host:$port…"
+
+            fetchJob = lifecycleScope.launch {
+                val result = ntripClient.fetchSourcetable(host, port, user, pass)
+                progress.visibility = View.GONE
+                btnFetch.isEnabled = true
+
+                result.onSuccess { list ->
+                    settingsRepository.saveCachedMountpoints(list.map { it.mountpoint })
+                    populateSpinner(list, emptyList(), currentlySelected)
+                    tvStatus.text = "Hittade ${list.size} tillgängliga stationer."
+                }.onFailure { err ->
+                    tvStatus.text = "Kunde inte hämta stationer: ${err.message}"
+                }
+            }
+        }
+
+        btnFetch.setOnClickListener { fetchStations() }
+
+        val dialog = MaterialAlertDialogBuilder(this)
+            .setTitle(R.string.dialog_settings_title_all)
+            .setView(view)
+            .setPositiveButton(R.string.btn_ok, null)
+            .setNegativeButton(R.string.btn_cancel) { d, _ ->
+                fetchJob?.cancel()
+                d.dismiss()
+            }
+            .create()
+
+        dialog.setOnShowListener {
+            val okButton = dialog.getButton(AlertDialog.BUTTON_POSITIVE)
+            okButton.setOnClickListener {
+                val host = etHost.text?.toString().orEmpty().trim()
+                val portText = etPort.text?.toString().orEmpty().trim()
+                val port = portText.toIntOrNull()
+                val user = etUser.text?.toString().orEmpty().trim()
+                val pass = etPass.text?.toString().orEmpty()
+                val selectedStation = stationIds.getOrNull(spinner.selectedItemPosition).orEmpty()
+
+                val gtUrl = etGtUrl.text?.toString().orEmpty().trim()
+                    .ifBlank { GeotorgetSettings.DEFAULT_STAC_URL }
+                val gtUser = etGtUser.text?.toString().orEmpty().trim()
+                val gtPass = etGtPass.text?.toString().orEmpty()
+
+                if (host.isEmpty()) {
+                    etHost.error = "Ange NTRIP caster"
+                    return@setOnClickListener
+                }
+                if (port == null || port !in 1..65535) {
+                    etPort.error = "Ange giltig port (1–65535)"
+                    return@setOnClickListener
+                }
+
+                settingsRepository.save(
+                    NtripSettings(
+                        casterHost = host,
+                        port = port,
+                        username = user,
+                        password = pass,
+                        mountpoint = selectedStation
+                    )
+                )
+                settingsRepository.saveGeotorget(
+                    GeotorgetSettings(
+                        stacUrl = gtUrl,
+                        username = gtUser,
+                        password = gtPass
+                    )
+                )
+
+                fetchJob?.cancel()
+                updateOrtofotoIdleMessage()
+
+                Toast.makeText(this, "Inställningar sparade", Toast.LENGTH_SHORT).show()
+                dialog.dismiss()
+            }
+
+            // Hämta stationer automatiskt om caster är ifylld och vi saknar cachad lista
+            if (current.casterHost.isNotBlank() && cached.isEmpty()) {
+                fetchStations()
+            }
+        }
+
+        dialog.setOnDismissListener {
+            fetchJob?.cancel()
+        }
+        dialog.show()
+    }
+
+    // -------------------------------------------------------------------------
+    // 2. Bluetooth LE-skanning och anslutning
+    // -------------------------------------------------------------------------
+
+    private fun requiredBlePermissions(): Array<String> {
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            arrayOf(
+                Manifest.permission.BLUETOOTH_SCAN,
+                Manifest.permission.BLUETOOTH_CONNECT
+            )
+        } else {
+            arrayOf(
+                Manifest.permission.ACCESS_FINE_LOCATION,
+                Manifest.permission.ACCESS_COARSE_LOCATION
+            )
+        }
+    }
+
+    private fun requestBlePermissionsAndScan() {
+        val missing = requiredBlePermissions().filter {
+            ContextCompat.checkSelfPermission(this, it) != PackageManager.PERMISSION_GRANTED
+        }
+        if (missing.isEmpty()) {
+            ensureBluetoothEnabledAndScan()
+        } else {
+            blePermissionLauncher.launch(missing.toTypedArray())
+        }
+    }
+
+    private fun ensureBluetoothEnabledAndScan() {
+        if (bleGnssManager.bluetoothAdapter == null) {
+            Toast.makeText(this, "Denna enhet saknar Bluetooth.", Toast.LENGTH_LONG).show()
+            return
+        }
+        if (!bleGnssManager.isBluetoothEnabled()) {
+            val enableIntent = Intent(BluetoothAdapter.ACTION_REQUEST_ENABLE)
+            enableBluetoothLauncher.launch(enableIntent)
+            return
+        }
+        showBleScanDialog()
+    }
+
+    private fun showBleScanDialog() {
+        val view = LayoutInflater.from(this).inflate(R.layout.dialog_ble_scan, null)
+        val progress = view.findViewById<ProgressBar>(R.id.progressBleScan)
+        val tvStatus = view.findViewById<TextView>(R.id.tvBleScanStatus)
+        val btnRescan = view.findViewById<Button>(R.id.btnRescanBle)
+        val listView = view.findViewById<ListView>(R.id.listBleDevices)
+        val tvEmpty = view.findViewById<TextView>(R.id.tvBleEmpty)
+
+        val currentItems = mutableListOf<BleDeviceItem>()
+        val displayRows = mutableListOf<String>()
+        var selectedAddress: String? = null
+
+        val listAdapter = ArrayAdapter(
+            this,
+            android.R.layout.simple_list_item_single_choice,
+            displayRows
+        )
+        listView.adapter = listAdapter
+
+        listView.setOnItemClickListener { _, _, position, _ ->
+            selectedAddress = currentItems.getOrNull(position)?.address
+        }
+
+        var scanTimeoutJob: Job? = null
+
+        fun beginScan() {
+            scanTimeoutJob?.cancel()
+            progress.visibility = View.VISIBLE
+            tvStatus.text = getString(R.string.ble_scanning)
+
+            bleGnssManager.startScan(
+                onDevicesUpdated = { devices ->
+                    runOnUiThread {
+                        currentItems.clear()
+                        currentItems.addAll(devices)
+                        displayRows.clear()
+                        displayRows.addAll(devices.map { it.displayText() })
+                        listAdapter.notifyDataSetChanged()
+
+                        tvEmpty.visibility = if (devices.isEmpty()) View.VISIBLE else View.GONE
+
+                        // Behåll användarens markering när RSSI-listan uppdateras
+                        val selIdx = selectedAddress?.let { addr ->
+                            currentItems.indexOfFirst { it.address == addr }
+                        } ?: -1
+                        if (selIdx >= 0) {
+                            listView.setItemChecked(selIdx, true)
+                        }
+                    }
+                },
+                onError = { msg ->
+                    runOnUiThread {
+                        progress.visibility = View.GONE
+                        tvStatus.text = msg
+                    }
+                }
+            )
+
+            scanTimeoutJob = lifecycleScope.launch {
+                delay(BLE_SCAN_DURATION_MS)
+                bleGnssManager.stopScan()
+                progress.visibility = View.GONE
+                tvStatus.text = "Skanning klar (${currentItems.size} enheter hittade)."
+            }
+        }
+
+        btnRescan.setOnClickListener { beginScan() }
+
+        val dialog = MaterialAlertDialogBuilder(this)
+            .setTitle(R.string.dialog_ble_title)
+            .setView(view)
+            .setPositiveButton(R.string.btn_ok, null)
+            .setNegativeButton(R.string.btn_cancel) { d, _ ->
+                d.dismiss()
+            }
+            .create()
+
+        dialog.setOnShowListener {
+            val okButton = dialog.getButton(AlertDialog.BUTTON_POSITIVE)
+            okButton.setOnClickListener {
+                val chosen = selectedAddress?.let { addr ->
+                    currentItems.firstOrNull { it.address == addr }
+                }
+                if (chosen == null) {
+                    Toast.makeText(this, "Välj en Bluetooth LE-enhet i listan.", Toast.LENGTH_SHORT).show()
+                    return@setOnClickListener
+                }
+                scanTimeoutJob?.cancel()
+                bleGnssManager.stopScan()
+                dialog.dismiss()
+                connectToBleDevice(chosen)
+            }
+            beginScan()
+        }
+
+        dialog.setOnDismissListener {
+            scanTimeoutJob?.cancel()
+            bleGnssManager.stopScan()
+        }
+        dialog.show()
+    }
+
+    private fun connectToBleDevice(deviceItem: BleDeviceItem) {
+        nmeaAssembler.clear()
+        bleGnssManager.connect(
+            deviceItem = deviceItem,
+            listener = object : BleGnssManager.ConnectionListener {
+                override fun onConnecting(deviceName: String) {
+                    runOnUiThread {
+                        binding.tvBleStatus.text = "Bluetooth: Ansluter till $deviceName…"
+                        binding.tvBleStatus.setTextColor(getColor(R.color.status_warn))
+                    }
+                }
+
+                override fun onConnected(deviceName: String, address: String, canWriteRtcm: Boolean) {
+                    runOnUiThread {
+                        val rtcmNote = if (canWriteRtcm) "RTCM TX/RX" else "Endast NMEA RX"
+                        binding.tvBleStatus.text = "Bluetooth: Ansluten till $deviceName ($rtcmNote)"
+                        binding.tvBleStatus.setTextColor(getColor(R.color.status_ok))
+                    }
+                }
+
+                override fun onDataReceived(bytes: ByteArray) {
+                    val sentences = nmeaAssembler.append(bytes)
+                    for (sentence in sentences) {
+                        val gga = NmeaParser.parseGga(sentence) ?: continue
+                        handleIncomingGga(gga)
+                    }
+                }
+
+                override fun onDisconnected(reason: String) {
+                    runOnUiThread {
+                        binding.tvBleStatus.text = "Bluetooth: Ej ansluten ($reason)"
+                        binding.tvBleStatus.setTextColor(getColor(R.color.status_idle))
+                    }
+                }
+
+                override fun onError(message: String) {
+                    runOnUiThread {
+                        binding.tvBleStatus.text = "Bluetooth: Fel – $message"
+                        binding.tvBleStatus.setTextColor(getColor(R.color.danger))
+                        Toast.makeText(this@MainActivity, message, Toast.LENGTH_LONG).show()
+                    }
+                }
+            }
+        )
+    }
+
+    // -------------------------------------------------------------------------
+    // 3. NTRIP-anslutning och RTCM-korrektioner
+    // -------------------------------------------------------------------------
+
+    private fun toggleNtripConnection() {
+        if (ntripClient.isConnected) {
+            ntripClient.disconnect()
+            updateNtripDisconnectedUi("NTRIP: Frånkopplad")
+            return
+        }
+
+        val settings = settingsRepository.load()
+        if (settings.casterHost.isBlank() || settings.mountpoint.isBlank()) {
+            Toast.makeText(
+                this,
+                "Konfigurera NTRIP caster och station under Inställningar först.",
+                Toast.LENGTH_LONG
+            ).show()
+            showSettingsDialog()
+            return
+        }
+
+        totalRtcmBytes = 0L
+        totalRtcmFrames = 0L
+        lastRtcmStationId = null
+        rtcm3Parser.reset()
+
+        binding.tvNtripStatus.text = "NTRIP: Ansluter till ${settings.casterHost}/${settings.mountpoint}…"
+        binding.tvNtripStatus.setTextColor(getColor(R.color.status_warn))
+
+        ntripClient.connect(
+            settings = settings,
+            initialGga = latestGga?.rawSentence,
+            listener = object : NtripClient.Listener {
+                override fun onConnected(mountpoint: String, protocolInfo: String) {
+                    lastGgaSentToNtripMs = System.currentTimeMillis()
+                    runOnUiThread {
+                        binding.btnNtrip.text = getString(R.string.btn_ntrip_disconnect)
+                        binding.tvNtripStatus.text = "NTRIP: Ansluten till $mountpoint ($protocolInfo)"
+                        binding.tvNtripStatus.setTextColor(getColor(R.color.status_ok))
+                    }
+                }
+
+                override fun onRtcmDataReceived(data: ByteArray) {
+                    // Skicka RTCM-korrektionerna vidare till GNSS-mottagaren över Bluetooth LE
+                    bleGnssManager.writeRtcmData(data)
+
+                    totalRtcmBytes += data.size
+                    val messages = rtcm3Parser.feed(data)
+                    if (messages.isNotEmpty()) {
+                        totalRtcmFrames += messages.size
+                        messages.firstOrNull { it.stationInfo != null }?.stationInfo?.let { info ->
+                            lastRtcmStationId = info.stationId
+                        }
+                    }
+
+                    val now = System.currentTimeMillis()
+                    if (now - lastRtcmUiUpdateMs >= 500L) {
+                        lastRtcmUiUpdateMs = now
+                        val kb = totalRtcmBytes / 1024.0
+                        val stText = lastRtcmStationId?.let { " • Ref #$it" }.orEmpty()
+                        val mp = settings.mountpoint
+                        runOnUiThread {
+                            if (ntripClient.isConnected) {
+                                binding.tvNtripStatus.text = String.format(
+                                    Locale.US,
+                                    "NTRIP: %s • %.1f kB (%d RTCM-paket%s)",
+                                    mp,
+                                    kb,
+                                    totalRtcmFrames,
+                                    stText
+                                )
+                            }
+                        }
+                    }
+                }
+
+                override fun onDisconnected(reason: String) {
+                    runOnUiThread {
+                        updateNtripDisconnectedUi("NTRIP: $reason")
+                    }
+                }
+
+                override fun onError(message: String) {
+                    runOnUiThread {
+                        updateNtripDisconnectedUi("NTRIP: Fel – $message", isError = true)
+                        Toast.makeText(this@MainActivity, message, Toast.LENGTH_LONG).show()
+                    }
+                }
+            }
+        )
+    }
+
+    private fun updateNtripDisconnectedUi(statusText: String, isError: Boolean = false) {
+        binding.btnNtrip.text = getString(R.string.btn_ntrip)
+        binding.tvNtripStatus.text = statusText
+        binding.tvNtripStatus.setTextColor(
+            getColor(if (isError) R.color.danger else R.color.status_idle)
+        )
+    }
+
+    // -------------------------------------------------------------------------
+    // 4. Beräkning SWEREF 99 TM + RH 2000 samt löpande medelvärden
+    // -------------------------------------------------------------------------
+
+    private fun handleIncomingGga(gga: GgaData) {
+        latestGga = gga
+
+        // Vidarebefordra NMEA GGA regelbundet till NTRIP-castern (för VRS/nätverks-RTK)
+        if (ntripClient.isConnected) {
+            val now = System.currentTimeMillis()
+            if (now - lastGgaSentToNtripMs >= GGA_UPLINK_INTERVAL_MS) {
+                lastGgaSentToNtripMs = now
+                ntripClient.sendGga(gga.rawSentence)
+            }
+        }
+
+        // När mottagaren har RTK/DGNSS-fix mot t.ex. SWEPOS ligger positionen redan i SWEREF 99.
+        // Annars (fristående WGS 84) transformeras koordinaten först från WGS 84 till SWEREF 99.
+        val isAlreadySweref99 = gga.isDifferentiallyCorrected && ntripClient.isConnected
+        val inputGeodetic = GeodeticCoordinate(
+            latitudeDeg = gga.latitudeDeg,
+            longitudeDeg = gga.longitudeDeg,
+            ellipsoidalHeightM = gga.ellipsoidalHeight
+        )
+
+        val pos = Sweref99TmConverter.toSweref99TmAndRh2000(
+            input = inputGeodetic,
+            isAlreadySweref99 = isAlreadySweref99,
+            geoidModel = geoidModel,
+            fallbackMslHeight = gga.altitudeMsl
+        )
+
+        val avg = positionAverager.addSample(pos)
+
+        runOnUiThread {
+            binding.etNorthing.setText(String.format(Locale.US, "%.3f m", avg.meanNorthing))
+            binding.etEasting.setText(String.format(Locale.US, "%.3f m", avg.meanEasting))
+            binding.etHeight.setText(String.format(Locale.US, "%.3f m", avg.meanHeightRh2000))
+
+            binding.positionPlotView.addPoint(
+                northing = pos.northing,
+                easting = pos.easting,
+                currentMeanN = avg.meanNorthing,
+                currentMeanE = avg.meanEasting
+            )
+
+            binding.ortofotoMapView.setMeanPosition(avg.meanNorthing, avg.meanEasting)
+
+            val datumLabel = if (isAlreadySweref99) "SWEREF 99 via NTRIP" else "WGS 84 → SWEREF 99"
+            binding.tvGnssInfo.text = String.format(
+                Locale.US,
+                "Fix: %s (%d sat) • %s • Medelvärde: %d mätningar",
+                gga.fixQualityLabel(),
+                gga.satellites,
+                datumLabel,
+                avg.sampleCount
+            )
+
+            val geoidText = when {
+                pos.geoidUndulation != null ->
+                    String.format(Locale.US, "Geoidmodell: SWEN17_RH2000 (N = %.3f m)", pos.geoidUndulation)
+                geoidModel == null && geoidLoadError != null ->
+                    "Geoidmodell: Laddningsfel (${geoidLoadError}) – visar NMEA MSL-höjd"
+                geoidModel == null ->
+                    "Geoidmodell: Laddar SWEN17_RH2000… (visar tillfälligt NMEA MSL-höjd)"
+                else ->
+                    "Geoidmodell: Utanför SWEN17-området (visar NMEA MSL-höjd)"
+            }
+            binding.tvGeoidInfo.text = geoidText
+        }
+    }
+
+    // -------------------------------------------------------------------------
+    // 5. Reset & Avsluta
+    // -------------------------------------------------------------------------
+
+    private fun resetAverages() {
+        positionAverager.reset()
+        binding.positionPlotView.clearPoints()
+        binding.ortofotoMapView.clearMarker()
+        binding.etNorthing.setText(R.string.coord_placeholder)
+        binding.etEasting.setText(R.string.coord_placeholder)
+        binding.etHeight.setText(R.string.coord_placeholder)
+
+        val fixInfo = latestGga?.let { "${it.fixQualityLabel()} (${it.satellites} sat)" } ?: "Väntar på GNSS-data"
+        binding.tvGnssInfo.text = "Fix: $fixInfo • Medelvärde: 0 mätningar (nollställt)"
+        Toast.makeText(this, "Medelvärden och plottade punkter nollställda", Toast.LENGTH_SHORT).show()
+    }
+
+    private fun exitApplication() {
+        shutdownAllConnections()
+        finishAffinity()
+    }
+
+    private fun shutdownAllConnections() {
+        ortoFetchJob?.cancel()
+        bleGnssManager.disconnect()
+        ntripClient.disconnect()
+    }
+
+    override fun onDestroy() {
+        shutdownAllConnections()
+        super.onDestroy()
+    }
+
+    companion object {
+        private const val BLE_SCAN_DURATION_MS = 15_000L
+        private const val GGA_UPLINK_INTERVAL_MS = 2_000L
+    }
+}

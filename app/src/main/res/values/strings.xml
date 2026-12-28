@@ -1,0 +1,52 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">GNSS NTRIP</string>
+    <string name="subtitle_crs">SWEREF 99 TM • RH 2000 (SWEN17)</string>
+
+    <string name="label_northing">Northing (SWEREF 99 TM)</string>
+    <string name="label_easting">Easting (SWEREF 99 TM)</string>
+    <string name="label_height">Höjd (RH 2000)</string>
+    <string name="coord_placeholder">---</string>
+
+    <string name="btn_settings">Inställningar</string>
+    <string name="btn_bluetooth">Bluetooth-anslutning</string>
+    <string name="btn_ntrip">NTRIP</string>
+    <string name="btn_ntrip_disconnect">NTRIP (Koppla ner)</string>
+    <string name="btn_reset">Reset</string>
+    <string name="btn_exit">Avsluta</string>
+
+    <string name="dialog_settings_title">NTRIP-inställningar</string>
+    <string name="hint_caster">NTRIP caster (t.ex. nrtk-swepos.lm.se)</string>
+    <string name="hint_port">Port (t.ex. 80 eller 2101)</string>
+    <string name="hint_username">Användarnamn</string>
+    <string name="hint_password">Lösenord</string>
+    <string name="label_station">Station (Mountpoint)</string>
+    <string name="btn_fetch_stations">Hämta stationer</string>
+
+    <string name="dialog_ble_title">Bluetooth LE-enheter</string>
+    <string name="ble_scanning">Söker efter Bluetooth LE-enheter…</string>
+    <string name="ble_scan_again">Skanna igen</string>
+    <string name="btn_ok">OK</string>
+    <string name="btn_cancel">Avbryt</string>
+
+    <string name="plot_title">Spridning runt medelvärdet</string>
+    <string name="radius_3cm">3 cm</string>
+    <string name="radius_10cm">10 cm</string>
+    <string name="radius_50cm">50 cm</string>
+    <string name="radius_1m">1 m</string>
+    <string name="radius_5m">5 m</string>
+    <string name="radius_10m">10 m</string>
+    <string name="radius_50m">50 m</string>
+
+    <string name="dialog_settings_title_all">Inställningar</string>
+    <string name="section_ntrip">NTRIP-anslutning</string>
+    <string name="section_geotorget_stac">Geotorget – Ortofoto Nedladdning (STAC)</string>
+    <string name="hint_geotorget_stac_url">STAC-URL (standard: stac-bild/v1)</string>
+    <string name="hint_geotorget_user">Geotorget användarnamn</string>
+    <string name="hint_geotorget_pass">Geotorget lösenord</string>
+
+    <string name="ortofoto_title">Ortofoto (SWEREF 99 TM)</string>
+    <string name="btn_ortofoto">Ortofoto</string>
+    <string name="btn_zoom_in">Zooma +</string>
+    <string name="btn_zoom_out">Zooma −</string>
+</resources>

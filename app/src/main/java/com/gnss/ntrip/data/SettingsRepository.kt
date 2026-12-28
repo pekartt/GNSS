@@ -1,0 +1,92 @@
+package com.gnss.ntrip.data
+
+import android.content.Context
+
+data class NtripSettings(
+    val casterHost: String = "nrtk-swepos.lm.se",
+    val port: Int = 80,
+    val username: String = "",
+    val password: String = "",
+    val mountpoint: String = ""
+)
+
+data class GeotorgetSettings(
+    val stacUrl: String = DEFAULT_STAC_URL,
+    val username: String = "",
+    val password: String = ""
+) {
+    val hasCredentials: Boolean
+        get() = stacUrl.isNotBlank() && username.isNotBlank() && password.isNotBlank()
+
+    companion object {
+        const val DEFAULT_STAC_URL = "https://api.lantmateriet.se/stac-bild/v1"
+    }
+}
+
+class SettingsRepository(context: Context) {
+
+    private val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+
+    fun load(): NtripSettings {
+        return NtripSettings(
+            casterHost = prefs.getString(KEY_HOST, "nrtk-swepos.lm.se").orEmpty(),
+            port = prefs.getInt(KEY_PORT, 80),
+            username = prefs.getString(KEY_USERNAME, "").orEmpty(),
+            password = prefs.getString(KEY_PASSWORD, "").orEmpty(),
+            mountpoint = prefs.getString(KEY_MOUNTPOINT, "").orEmpty()
+        )
+    }
+
+    fun save(settings: NtripSettings) {
+        prefs.edit()
+            .putString(KEY_HOST, settings.casterHost.trim())
+            .putInt(KEY_PORT, settings.port)
+            .putString(KEY_USERNAME, settings.username.trim())
+            .putString(KEY_PASSWORD, settings.password)
+            .putString(KEY_MOUNTPOINT, settings.mountpoint.trim())
+            .apply()
+    }
+
+    fun loadGeotorget(): GeotorgetSettings {
+        return GeotorgetSettings(
+            stacUrl = prefs.getString(KEY_GT_STAC_URL, GeotorgetSettings.DEFAULT_STAC_URL)
+                .orEmpty()
+                .ifBlank { GeotorgetSettings.DEFAULT_STAC_URL },
+            username = prefs.getString(KEY_GT_USERNAME, "").orEmpty(),
+            password = prefs.getString(KEY_GT_PASSWORD, "").orEmpty()
+        )
+    }
+
+    fun saveGeotorget(settings: GeotorgetSettings) {
+        prefs.edit()
+            .putString(KEY_GT_STAC_URL, settings.stacUrl.trim())
+            .putString(KEY_GT_USERNAME, settings.username.trim())
+            .putString(KEY_GT_PASSWORD, settings.password)
+            .apply()
+    }
+
+    fun saveCachedMountpoints(mountpoints: List<String>) {
+        prefs.edit()
+            .putString(KEY_CACHED_MOUNTPOINTS, mountpoints.joinToString("\n"))
+            .apply()
+    }
+
+    fun loadCachedMountpoints(): List<String> {
+        val raw = prefs.getString(KEY_CACHED_MOUNTPOINTS, "").orEmpty()
+        return raw.lineSequence().map { it.trim() }.filter { it.isNotEmpty() }.toList()
+    }
+
+    companion object {
+        private const val PREFS_NAME = "gnss_ntrip_settings"
+        private const val KEY_HOST = "caster_host"
+        private const val KEY_PORT = "caster_port"
+        private const val KEY_USERNAME = "username"
+        private const val KEY_PASSWORD = "password"
+        private const val KEY_MOUNTPOINT = "mountpoint"
+        private const val KEY_CACHED_MOUNTPOINTS = "cached_mountpoints"
+
+        private const val KEY_GT_STAC_URL = "geotorget_stac_url"
+        private const val KEY_GT_USERNAME = "geotorget_username"
+        private const val KEY_GT_PASSWORD = "geotorget_password"
+    }
+}
