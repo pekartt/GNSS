@@ -7,6 +7,8 @@ import android.content.pm.PackageManager
 import android.content.res.ColorStateList
 import android.os.Build
 import android.os.Bundle
+import android.text.Editable
+import android.text.TextWatcher
 import android.view.LayoutInflater
 import android.view.View
 import android.widget.ArrayAdapter
@@ -32,6 +34,7 @@ import com.gnss.ntrip.databinding.ActivityMainBinding
 import com.gnss.ntrip.geodesy.GeodeticCoordinate
 import com.gnss.ntrip.geodesy.Swen17GeoidModel
 import com.gnss.ntrip.geodesy.Sweref99TmConverter
+import com.gnss.ntrip.geodesy.TargetDistanceCalculator
 import com.gnss.ntrip.geotorget.GeotorgetStacClient
 import com.gnss.ntrip.gnss.GgaData
 import com.gnss.ntrip.gnss.GnssSatelliteTracker
@@ -124,10 +127,63 @@ class MainActivity : AppCompatActivity() {
         setupButtons()
         setupRadiusButtons()
         setupOrtofotoControls()
+        setupTargetControls()
     }
 
     private fun applyScreenOrientation(mode: ScreenOrientationMode) {
         requestedOrientation = mode.activityInfoMode
+    }
+
+    private fun setupTargetControls() {
+        val (savedN, savedE) = settingsRepository.loadTargetCoordinates()
+        binding.etTargetNorthing.setText(savedN)
+        binding.etTargetEasting.setText(savedE)
+
+        val watcher = object : TextWatcher {
+            override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) = Unit
+            override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) = Unit
+            override fun afterTextChanged(s: Editable?) {
+                settingsRepository.saveTargetCoordinates(
+                    binding.etTargetNorthing.text?.toString().orEmpty(),
+                    binding.etTargetEasting.text?.toString().orEmpty()
+                )
+                updateTargetDistanceUi()
+            }
+        }
+        binding.etTargetNorthing.addTextChangedListener(watcher)
+        binding.etTargetEasting.addTextChangedListener(watcher)
+        updateTargetDistanceUi()
+    }
+
+    private fun updateTargetDistanceUi() {
+        val rawN = binding.etTargetNorthing.text?.toString().orEmpty()
+        val rawE = binding.etTargetEasting.text?.toString().orEmpty()
+
+        if (rawN.isBlank() || rawE.isBlank()) {
+            binding.etTargetDistance.setText(R.string.target_distance_placeholder)
+            return
+        }
+
+        val targetN = TargetDistanceCalculator.parseCoordinate(rawN)
+        val targetE = TargetDistanceCalculator.parseCoordinate(rawE)
+        if (targetN == null || targetE == null) {
+            binding.etTargetDistance.setText("Ogiltiga målkoordinater")
+            return
+        }
+
+        val mean = positionAverager.current()
+        if (mean == null) {
+            binding.etTargetDistance.setText("Väntar på medelvärde…")
+            return
+        }
+
+        val offset = TargetDistanceCalculator.compute2d(
+            meanNorthing = mean.meanNorthing,
+            meanEasting = mean.meanEasting,
+            targetNorthing = targetN,
+            targetEasting = targetE
+        )
+        binding.etTargetDistance.setText(offset.formatDistanceSummary())
     }
 
     private fun loadGeoidModelAsync() {
@@ -919,6 +975,7 @@ class MainActivity : AppCompatActivity() {
             )
 
             binding.ortofotoMapView.setMeanPosition(avg.meanNorthing, avg.meanEasting)
+            updateTargetDistanceUi()
 
             val datumLabel = if (isAlreadySweref99) "SWEREF 99 via NTRIP" else "WGS 84 → SWEREF 99"
             binding.tvGnssInfo.text = String.format(
@@ -999,6 +1056,7 @@ class MainActivity : AppCompatActivity() {
         binding.etNorthing.setText(R.string.coord_placeholder)
         binding.etEasting.setText(R.string.coord_placeholder)
         binding.etHeight.setText(R.string.coord_placeholder)
+        updateTargetDistanceUi()
 
         val fixInfo = latestGga?.let { "${it.fixQualityLabel()} (${it.satellites} sat)" } ?: "Väntar på GNSS-data"
         binding.tvGnssInfo.text = "Fix: $fixInfo • Medelvärde: 0 mätningar (nollställt)"

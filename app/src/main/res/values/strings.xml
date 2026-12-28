@@ -57,4 +57,10 @@
 
     <string name="section_screen_orientation">Skärmorientering</string>
     <string name="hint_screen_orientation">Välj \'Automatisk\' eller \'Liggande\' t.ex. vid användning av surfplatta med tangentbord.</string>
+
+    <string name="target_title">Mål (SWEREF 99 TM)</string>
+    <string name="hint_target_northing">Mål Northing (SWEREF 99 TM)</string>
+    <string name="hint_target_easting">Mål Easting (SWEREF 99 TM)</string>
+    <string name="label_target_distance">Avstånd till mål (2D, ignorerar höjd)</string>
+    <string name="target_distance_placeholder">Ange mål-Northing och mål-Easting</string>
 </resources>

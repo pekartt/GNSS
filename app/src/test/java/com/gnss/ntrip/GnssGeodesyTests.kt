@@ -641,4 +641,46 @@ class GnssGeodesyTests {
             com.gnss.ntrip.data.ScreenOrientationMode.fromKey("landscape")
         )
     }
+
+    @Test
+    fun testTargetDistanceCalculator2d() {
+        // Stöd för punkt, svenskt kommatecken, mellanslag och avslutande "m"
+        assertEquals(
+            6580123.45,
+            com.gnss.ntrip.geodesy.TargetDistanceCalculator.parseCoordinate("6580123,45")!!,
+            1e-9
+        )
+        assertEquals(
+            674321.5,
+            com.gnss.ntrip.geodesy.TargetDistanceCalculator.parseCoordinate(" 674 321.5 m ")!!,
+            1e-9
+        )
+        assertNull(com.gnss.ntrip.geodesy.TargetDistanceCalculator.parseCoordinate(""))
+        assertNull(com.gnss.ntrip.geodesy.TargetDistanceCalculator.parseCoordinate("abc"))
+
+        // 3-4-5-triangel i SWEREF 99 TM (3 m norrut, 4 m österut -> exakt 5,000 m, NO)
+        val offset = com.gnss.ntrip.geodesy.TargetDistanceCalculator.compute2d(
+            meanNorthing = 6580000.0,
+            meanEasting = 674000.0,
+            targetNorthing = 6580003.0,
+            targetEasting = 674004.0
+        )
+        assertEquals(5.0, offset.distanceMeters, 1e-9)
+        assertEquals(3.0, offset.deltaNorthing, 1e-9)
+        assertEquals(4.0, offset.deltaEasting, 1e-9)
+        assertEquals("NÖ", offset.compassDirection())
+        assertTrue(offset.formatDistanceSummary().contains("Avstånd: 5.000 m"))
+
+        // Kort avstånd (< 1 m) visar även centimeter
+        val close = com.gnss.ntrip.geodesy.TargetDistanceCalculator.compute2d(
+            meanNorthing = 6580000.0,
+            meanEasting = 674000.0,
+            targetNorthing = 6580000.0,
+            targetEasting = 673999.75
+        )
+        assertEquals(0.25, close.distanceMeters, 1e-9)
+        assertEquals(270.0, close.bearingDeg, 1e-9)
+        assertEquals("V", close.compassDirection())
+        assertTrue(close.formatDistanceSummary().contains("25.0 cm"))
+    }
 }

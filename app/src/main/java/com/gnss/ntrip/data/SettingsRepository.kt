@@ -92,6 +92,19 @@ class SettingsRepository(context: Context) {
             .apply()
     }
 
+    fun loadTargetCoordinates(): Pair<String, String> {
+        val n = prefs.getString(KEY_TARGET_NORTHING, "").orEmpty()
+        val e = prefs.getString(KEY_TARGET_EASTING, "").orEmpty()
+        return Pair(n, e)
+    }
+
+    fun saveTargetCoordinates(northingRaw: String, eastingRaw: String) {
+        prefs.edit()
+            .putString(KEY_TARGET_NORTHING, northingRaw.trim())
+            .putString(KEY_TARGET_EASTING, eastingRaw.trim())
+            .apply()
+    }
+
     fun saveCachedMountpoints(mountpoints: List<String>) {
         prefs.edit()
             .putString(KEY_CACHED_MOUNTPOINTS, mountpoints.joinToString("\n"))
@@ -117,5 +130,8 @@ class SettingsRepository(context: Context) {
         private const val KEY_GT_PASSWORD = "geotorget_password"
 
         private const val KEY_SCREEN_ORIENTATION = "screen_orientation"
+
+        private const val KEY_TARGET_NORTHING = "target_northing"
+        private const val KEY_TARGET_EASTING = "target_easting"
     }
 }
