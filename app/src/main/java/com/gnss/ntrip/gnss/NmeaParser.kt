@@ -21,20 +21,111 @@ data class GgaData(
     val isDifferentiallyCorrected: Boolean
         get() = fixQuality == 2 || fixQuality == 4 || fixQuality == 5
 
-    fun fixQualityLabel(): String = when (fixQuality) {
-        0 -> "Ingen fix"
-        1 -> "GNSS (WGS 84)"
-        2 -> "DGNSS"
-        4 -> "RTK Fixed"
-        5 -> "RTK Float"
-        6 -> "Estimering"
-        else -> "Fix ($fixQuality)"
+    fun fixQualityLabel(): String = fixQualityLabel(fixQuality)
+
+    companion object {
+        fun fixQualityLabel(fixQuality: Int): String = when (fixQuality) {
+            0 -> "Ingen fix"
+            1 -> "GNSS (Single)"
+            2 -> "DGNSS"
+            3 -> "PPS"
+            4 -> "RTK Fix"
+            5 -> "RTK Float"
+            6 -> "Estimering (DR)"
+            7 -> "Manuell position"
+            8 -> "Simulering"
+            else -> "Fix ($fixQuality)"
+        }
     }
 }
 
 /**
- * Tolkare för NMEA-0183 GGA-meningar ($GPGGA, $GNGGA, $GLGGA, $GAGGA, $GBGGA)
- * med kontrollsummevalidering och stöd för strömmande BLE-paket.
+ * Representerar en tolkad NMEA-0183 GSA-mening (DOP och använda satelliter).
+ */
+data class GsaData(
+    val talker: String,
+    val fixMode: Int, // 1 = Ingen fix, 2 = 2D, 3 = 3D
+    val usedPrns: Set<Int>,
+    val pdop: Double?,
+    val hdop: Double?,
+    val vdop: Double?,
+    val systemId: Int? // NMEA 4.11: 1=GPS, 2=GLONASS, 3=Galileo, 4=BeiDou, 5=QZSS
+) {
+    fun fixModeLabel(): String = when (fixMode) {
+        2 -> "2D"
+        3 -> "3D"
+        else -> ""
+    }
+}
+
+enum class GnssConstellation(val prefix: String, val displayName: String) {
+    GPS("G", "GPS"),
+    GLONASS("R", "GLO"),
+    GALILEO("E", "GAL"),
+    BEIDOU("C", "BDS"),
+    QZSS("J", "QZSS"),
+    OTHER("S", "Övrig");
+
+    companion object {
+        fun fromTalker(talker: String): GnssConstellation = when (talker.uppercase()) {
+            "GP" -> GPS
+            "GL" -> GLONASS
+            "GA" -> GALILEO
+            "GB", "BD" -> BEIDOU
+            "GQ" -> QZSS
+            else -> OTHER
+        }
+
+        fun fromNmea411SystemId(systemId: Int?): GnssConstellation? = when (systemId) {
+            1 -> GPS
+            2 -> GLONASS
+            3 -> GALILEO
+            4 -> BEIDOU
+            5 -> QZSS
+            else -> null
+        }
+
+        fun inferFromPrn(prn: Int): GnssConstellation = when (prn) {
+            in 1..32 -> GPS
+            in 65..96 -> GLONASS
+            in 193..200 -> QZSS
+            in 201..263 -> BEIDOU
+            in 301..336 -> GALILEO
+            else -> OTHER
+        }
+    }
+}
+
+/**
+ * Satellitposition på himlen (elevation 0..90°, azimut 0..359°).
+ */
+data class SatelliteInfo(
+    val constellation: GnssConstellation,
+    val prn: Int,
+    val elevationDeg: Int,
+    val azimuthDeg: Int,
+    val snrDbHz: Int?,
+    val usedInFix: Boolean = false
+) {
+    fun shortLabel(): String = "${constellation.prefix}$prn"
+}
+
+/**
+ * Representerar en tolkad NMEA-0183 GSV-mening (satelliter i synfältet).
+ */
+data class GsvSentence(
+    val talker: String,
+    val constellation: GnssConstellation,
+    val totalMessages: Int,
+    val messageNumber: Int,
+    val totalSatellites: Int,
+    val satellites: List<SatelliteInfo>,
+    val signalId: String?
+)
+
+/**
+ * Tolkare för NMEA-0183-meningar (GGA, GSA, GSV) med kontrollsummevalidering
+ * och stöd för strömmande BLE-paket.
  */
 object NmeaParser {
 
@@ -54,15 +145,27 @@ object NmeaParser {
         return xor == expected
     }
 
-    fun parseGga(sentence: String): GgaData? {
+    private fun extractFields(sentence: String): List<String>? {
         val trimmed = sentence.trim()
         if (!trimmed.startsWith("$")) return null
-
         val starIdx = trimmed.lastIndexOf('*')
         if (starIdx >= 0 && !verifyChecksum(trimmed)) return null
-
         val body = if (starIdx >= 0) trimmed.substring(1, starIdx) else trimmed.substring(1)
-        val fields = body.split(',')
+        return body.split(',')
+    }
+
+    /**
+     * Läser ut fix-kvalitet från en GGA-mening även när fixQuality == 0 (Ingen fix).
+     */
+    fun parseGgaFixQuality(sentence: String): Int? {
+        val fields = extractFields(sentence) ?: return null
+        if (fields.size < 7 || !fields[0].endsWith("GGA")) return null
+        return fields[6].toIntOrNull()
+    }
+
+    fun parseGga(sentence: String): GgaData? {
+        val trimmed = sentence.trim()
+        val fields = extractFields(trimmed) ?: return null
         if (fields.size < 12) return null
 
         val header = fields[0]
@@ -96,6 +199,103 @@ object NmeaParser {
             altitudeMsl = altitudeMsl,
             geoidSeparation = geoidSeparation,
             ellipsoidalHeight = ellipsoidalHeight
+        )
+    }
+
+    /**
+     * Tolkar NMEA-0183 GSA-meningar ($GPGSA, $GNGSA, $GLGSA, $GAGSA, $GBGSA m.fl.).
+     * Stöder både NMEA 2.3/4.0 (18 fält) och NMEA 4.11 (19 fält med avslutande systemId).
+     */
+    fun parseGsa(sentence: String): GsaData? {
+        val fields = extractFields(sentence) ?: return null
+        if (fields.size < 18) return null
+
+        val header = fields[0]
+        if (!header.endsWith("GSA") || header.length < 5) return null
+        val talker = header.substring(0, 2).uppercase()
+
+        val fixMode = fields[2].toIntOrNull() ?: 1
+        val usedPrns = mutableSetOf<Int>()
+        for (i in 3..14) {
+            val prn = fields[i].trim().toIntOrNull()
+            if (prn != null && prn > 0) {
+                usedPrns.add(prn)
+            }
+        }
+
+        val pdop = fields[15].trim().toDoubleOrNull()
+        val hdop = fields[16].trim().toDoubleOrNull()
+        val vdop = fields[17].trim().toDoubleOrNull()
+        val systemId = fields.getOrNull(18)?.trim()?.toIntOrNull()
+
+        return GsaData(
+            talker = talker,
+            fixMode = fixMode,
+            usedPrns = usedPrns,
+            pdop = pdop,
+            hdop = hdop,
+            vdop = vdop,
+            systemId = systemId
+        )
+    }
+
+    /**
+     * Tolkar NMEA-0183 GSV-meningar ($GPGSV, $GLGSV, $GAGSV, $GBGSV, $BDGSV, $GQGSV m.fl.).
+     * Stöder valfritt NMEA 4.11 signal-ID i sista fältet.
+     */
+    fun parseGsv(sentence: String): GsvSentence? {
+        val fields = extractFields(sentence) ?: return null
+        if (fields.size < 4) return null
+
+        val header = fields[0]
+        if (!header.endsWith("GSV") || header.length < 5) return null
+        val talker = header.substring(0, 2).uppercase()
+        val talkerConstellation = GnssConstellation.fromTalker(talker)
+
+        val totalMessages = fields[1].trim().toIntOrNull() ?: return null
+        val messageNumber = fields[2].trim().toIntOrNull() ?: return null
+        val totalSatellites = fields[3].trim().toIntOrNull() ?: 0
+        if (totalMessages <= 0 || messageNumber <= 0 || messageNumber > totalMessages) return null
+
+        val remaining = fields.size - 4
+        val hasSignalId = remaining > 0 && (remaining % 4 == 1)
+        val signalId = if (hasSignalId) fields.last().trim().ifEmpty { null } else null
+        val satFieldEnd = if (hasSignalId) fields.size - 1 else fields.size
+
+        val satellites = mutableListOf<SatelliteInfo>()
+        var idx = 4
+        while (idx + 3 < satFieldEnd) {
+            val prn = fields[idx].trim().toIntOrNull()
+            val elev = fields[idx + 1].trim().toIntOrNull()
+            val azim = fields[idx + 2].trim().toIntOrNull()
+            val snr = fields[idx + 3].trim().toIntOrNull()
+            if (prn != null && prn > 0 && elev != null && elev in 0..90 && azim != null && azim in 0..360) {
+                val constellation = if (talkerConstellation == GnssConstellation.OTHER) {
+                    GnssConstellation.inferFromPrn(prn)
+                } else {
+                    talkerConstellation
+                }
+                satellites.add(
+                    SatelliteInfo(
+                        constellation = constellation,
+                        prn = prn,
+                        elevationDeg = elev,
+                        azimuthDeg = azim % 360,
+                        snrDbHz = snr
+                    )
+                )
+            }
+            idx += 4
+        }
+
+        return GsvSentence(
+            talker = talker,
+            constellation = talkerConstellation,
+            totalMessages = totalMessages,
+            messageNumber = messageNumber,
+            totalSatellites = totalSatellites,
+            satellites = satellites,
+            signalId = signalId
         )
     }
 

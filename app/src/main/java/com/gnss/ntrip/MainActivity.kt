@@ -25,6 +25,7 @@ import com.gnss.ntrip.ble.BleDeviceItem
 import com.gnss.ntrip.ble.BleGnssManager
 import com.gnss.ntrip.data.GeotorgetSettings
 import com.gnss.ntrip.data.NtripSettings
+import com.gnss.ntrip.data.PositionCsvExporter
 import com.gnss.ntrip.data.SettingsRepository
 import com.gnss.ntrip.databinding.ActivityMainBinding
 import com.gnss.ntrip.geodesy.GeodeticCoordinate
@@ -32,6 +33,7 @@ import com.gnss.ntrip.geodesy.Swen17GeoidModel
 import com.gnss.ntrip.geodesy.Sweref99TmConverter
 import com.gnss.ntrip.geotorget.GeotorgetStacClient
 import com.gnss.ntrip.gnss.GgaData
+import com.gnss.ntrip.gnss.GnssSatelliteTracker
 import com.gnss.ntrip.gnss.NmeaLineAssembler
 import com.gnss.ntrip.gnss.NmeaParser
 import com.gnss.ntrip.gnss.PositionAverager
@@ -58,6 +60,7 @@ class MainActivity : AppCompatActivity() {
     private val nmeaAssembler = NmeaLineAssembler()
     private val rtcm3Parser = Rtcm3Parser()
     private val positionAverager = PositionAverager()
+    private val satelliteTracker = GnssSatelliteTracker()
 
     @Volatile
     private var geoidModel: Swen17GeoidModel? = null
@@ -67,6 +70,9 @@ class MainActivity : AppCompatActivity() {
 
     @Volatile
     private var latestGga: GgaData? = null
+
+    @Volatile
+    private var latestFixQuality: Int? = null
 
     private var lastGgaSentToNtripMs: Long = 0L
     private var totalRtcmBytes: Long = 0L
@@ -151,6 +157,11 @@ class MainActivity : AppCompatActivity() {
 
         binding.btnReset.setOnClickListener {
             resetAverages()
+        }
+
+        binding.btnSave.isEnabled = false
+        binding.btnSave.setOnClickListener {
+            saveCurrentMeanToCsv()
         }
 
         binding.btnExit.setOnClickListener {
@@ -627,6 +638,12 @@ class MainActivity : AppCompatActivity() {
 
     private fun connectToBleDevice(deviceItem: BleDeviceItem) {
         nmeaAssembler.clear()
+        satelliteTracker.clear()
+        latestFixQuality = null
+        runOnUiThread {
+            binding.skyplotView.clear()
+            binding.etDopSolution.setText(R.string.dop_solution_placeholder)
+        }
         bleGnssManager.connect(
             deviceItem = deviceItem,
             listener = object : BleGnssManager.ConnectionListener {
@@ -648,8 +665,7 @@ class MainActivity : AppCompatActivity() {
                 override fun onDataReceived(bytes: ByteArray) {
                     val sentences = nmeaAssembler.append(bytes)
                     for (sentence in sentences) {
-                        val gga = NmeaParser.parseGga(sentence) ?: continue
-                        handleIncomingGga(gga)
+                        handleIncomingNmeaSentence(sentence)
                     }
                 }
 
@@ -773,11 +789,69 @@ class MainActivity : AppCompatActivity() {
     }
 
     // -------------------------------------------------------------------------
-    // 4. Beräkning SWEREF 99 TM + RH 2000 samt löpande medelvärden
+    // 4. NMEA-hantering (GGA, GSA, GSV), SWEREF 99 TM + RH 2000 samt medelvärden
     // -------------------------------------------------------------------------
+
+    private fun handleIncomingNmeaSentence(sentence: String) {
+        val gga = NmeaParser.parseGga(sentence)
+        if (gga != null) {
+            handleIncomingGga(gga)
+            return
+        }
+
+        val ggaFixOnly = NmeaParser.parseGgaFixQuality(sentence)
+        if (ggaFixOnly != null) {
+            latestFixQuality = ggaFixOnly
+            runOnUiThread { updateDopSolutionUi() }
+            return
+        }
+
+        val gsa = NmeaParser.parseGsa(sentence)
+        if (gsa != null) {
+            satelliteTracker.onGsa(gsa)
+            val sats = satelliteTracker.currentSatellites()
+            runOnUiThread {
+                updateDopSolutionUi()
+                if (sats.isNotEmpty()) {
+                    binding.skyplotView.setSatellites(sats)
+                }
+            }
+            return
+        }
+
+        val gsv = NmeaParser.parseGsv(sentence)
+        if (gsv != null) {
+            if (satelliteTracker.onGsv(gsv)) {
+                val sats = satelliteTracker.currentSatellites()
+                runOnUiThread {
+                    binding.skyplotView.setSatellites(sats)
+                }
+            }
+        }
+    }
+
+    private fun updateDopSolutionUi() {
+        val dop = satelliteTracker.currentDop()
+        val fixQ = latestFixQuality
+        val fixLabel = fixQ?.let { GgaData.fixQualityLabel(it) } ?: "---"
+        val modeSuffix = dop.fixModeLabel()
+            .takeIf { it.isNotEmpty() && fixQ != null && fixQ > 0 }
+            ?.let { " ($it)" }
+            .orEmpty()
+
+        val hdopStr = dop.hdop?.let { String.format(Locale.US, "%.2f", it) } ?: "---"
+        val vdopStr = dop.vdop?.let { String.format(Locale.US, "%.2f", it) } ?: "---"
+        val pdopStr = dop.pdop?.let { String.format(Locale.US, "%.2f", it) } ?: "---"
+
+        binding.etDopSolution.setText(
+            "Lösning: $fixLabel$modeSuffix\nHDOP: $hdopStr  •  VDOP: $vdopStr  •  PDOP: $pdopStr"
+        )
+    }
 
     private fun handleIncomingGga(gga: GgaData) {
         latestGga = gga
+        latestFixQuality = gga.fixQuality
+        satelliteTracker.onGgaHdop(gga.hdop)
 
         // Vidarebefordra NMEA GGA regelbundet till NTRIP-castern (för VRS/nätverks-RTK)
         if (ntripClient.isConnected) {
@@ -810,6 +884,8 @@ class MainActivity : AppCompatActivity() {
             binding.etNorthing.setText(String.format(Locale.US, "%.3f m", avg.meanNorthing))
             binding.etEasting.setText(String.format(Locale.US, "%.3f m", avg.meanEasting))
             binding.etHeight.setText(String.format(Locale.US, "%.3f m", avg.meanHeightRh2000))
+            binding.btnSave.isEnabled = avg.sampleCount > 0
+            updateDopSolutionUi()
 
             binding.positionPlotView.addPoint(
                 northing = pos.northing,
@@ -845,11 +921,55 @@ class MainActivity : AppCompatActivity() {
     }
 
     // -------------------------------------------------------------------------
-    // 5. Reset & Avsluta
+    // 5. Reset, Spara CSV & Avsluta
     // -------------------------------------------------------------------------
+
+    private fun saveCurrentMeanToCsv() {
+        val mean = positionAverager.current()
+        if (mean == null) {
+            binding.btnSave.isEnabled = false
+            return
+        }
+
+        val dop = satelliteTracker.currentDop()
+        val fixLabel = latestFixQuality?.let { GgaData.fixQualityLabel(it) } ?: "Okänd"
+
+        binding.btnSave.isEnabled = false
+        lifecycleScope.launch {
+            val result = withContext(Dispatchers.IO) {
+                runCatching {
+                    PositionCsvExporter.saveMeanPosition(
+                        context = applicationContext,
+                        mean = mean,
+                        fixLabel = fixLabel,
+                        hdop = dop.hdop,
+                        vdop = dop.vdop,
+                        pdop = dop.pdop
+                    )
+                }
+            }
+            binding.btnSave.isEnabled = positionAverager.current() != null
+
+            result.onSuccess { saved ->
+                val verb = if (saved.appendedToExisting) "Lade till i" else "Skapade"
+                Toast.makeText(
+                    this@MainActivity,
+                    "$verb ${saved.displayPath} (${saved.dateUtc} ${saved.timeUtc} UTC)",
+                    Toast.LENGTH_LONG
+                ).show()
+            }.onFailure { err ->
+                Toast.makeText(
+                    this@MainActivity,
+                    "Kunde inte spara CSV: ${err.message ?: "okänt fel"}",
+                    Toast.LENGTH_LONG
+                ).show()
+            }
+        }
+    }
 
     private fun resetAverages() {
         positionAverager.reset()
+        binding.btnSave.isEnabled = false
         binding.positionPlotView.clearPoints()
         binding.ortofotoMapView.clearMarker()
         binding.etNorthing.setText(R.string.coord_placeholder)

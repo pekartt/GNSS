@@ -9,12 +9,15 @@ Android-app för GNSS-mätning via Bluetooth (BLE) och NTRIP-korrektion (t.ex. S
 - **SWEREF 99 TM & RH 2000:**
   - Exakt Gauss–Krüger-projektion (SWEREF 99 TM, EPSG:3006).
   - Inbäddad **SWEN17_RH2000**-geoidmodell (Lantmäteriet, CC0) för beräkning av höjd över havet i RH 2000.
-- **Löpande medelvärde & spridningsbild:**
-  - Visar löpande medelvärde för Northing, Easting och Höjd (RH 2000) med **Reset**-funktion.
+- **Löpande medelvärde, kvalitet (DOP) & CSV-export:**
+  - Visar löpande medelvärde för Northing, Easting och Höjd (RH 2000) samt lösningstyp (t.ex. RTK Fix, RTK Float, DGNSS) och **HDOP / VDOP / PDOP**.
+  - **Reset** nollställer medelvärdena och **Spara** lägger till senaste medelvärdet med datum och UTC-tid i `Documents/GnssNtrip/gnss_positions.csv` (skriver aldrig över befintlig fil).
   - Grafisk cirkel centrerad på senaste medelvärdet med valbar radie (`3 cm`, `10 cm`, `50 cm`, `1 m`, `5 m`, `10 m`, `50 m`).
 - **Ortofoto (SWEREF 99 TM):**
   - Hämtar på begäran aktuellt ortofoto via Lantmäteriets avgiftsfria Geotorget STAC-API (*Ortofoto Nedladdning*, Cloud Optimized GeoTIFF med HTTP Range-förfrågningar).
   - Positionsmarkören flyttas löpande efter senaste medelvärdet utan att hämta nya bilder automatiskt.
+- **Satellitdiagram (Skyplot):**
+  - Polärt satellitdiagram med Zenith (90°) i mitten och horisonten (0°) på yttercirkeln för GPS, GLONASS, Galileo och BeiDou.
 
 ## Bygga projektet
 

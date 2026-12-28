@@ -1,5 +1,6 @@
 package com.gnss.ntrip
 
+import com.gnss.ntrip.data.PositionCsvExporter
 import com.gnss.ntrip.geodesy.GeodeticCoordinate
 import com.gnss.ntrip.geodesy.Swen17GeoidModel
 import com.gnss.ntrip.geodesy.Sweref99TmConverter
@@ -7,6 +8,9 @@ import com.gnss.ntrip.geodesy.Sweref99TmPosition
 import com.gnss.ntrip.geotorget.CogRangeReader
 import com.gnss.ntrip.geotorget.GeotorgetStacClient
 import com.gnss.ntrip.geotorget.RangeByteSource
+import com.gnss.ntrip.gnss.AveragedPosition
+import com.gnss.ntrip.gnss.GnssConstellation
+import com.gnss.ntrip.gnss.GnssSatelliteTracker
 import com.gnss.ntrip.gnss.NmeaLineAssembler
 import com.gnss.ntrip.gnss.NmeaParser
 import com.gnss.ntrip.gnss.PositionAverager
@@ -15,13 +19,16 @@ import com.gnss.ntrip.ntrip.SourcetableParser
 import com.gnss.ntrip.ui.OrtofotoMapView
 import com.gnss.ntrip.ui.PlottedPoint
 import com.gnss.ntrip.ui.PositionPlotView
+import com.gnss.ntrip.ui.SkyplotView
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.io.File
 import java.io.FileInputStream
+import java.time.Instant
 import kotlin.math.hypot
 
 class GnssGeodesyTests {
@@ -488,5 +495,130 @@ class GnssGeodesyTests {
         compressedTiles.forEach { bb.put(it) }
 
         return bb.array()
+    }
+
+    private fun withNmeaChecksum(body: String): String {
+        val checksum = body.fold(0) { acc, c -> acc xor c.code }
+        return "\$$body*%02X".format(checksum)
+    }
+
+    @Test
+    fun testNmeaGsaGsvAndSatelliteTracker() {
+        // NMEA 4.11 GSA med systemId = 1 (GPS) och PDOP/HDOP/VDOP
+        val gsaGps = withNmeaChecksum("GNGSA,A,3,05,12,24,,,,,,,,,,1.45,0.78,1.22,1")
+        val gsaGal = withNmeaChecksum("GNGSA,A,3,11,19,,,,,,,,,,,1.45,0.78,1.22,3")
+
+        val parsedGpsGsa = NmeaParser.parseGsa(gsaGps)
+        assertNotNull(parsedGpsGsa)
+        assertEquals(3, parsedGpsGsa!!.fixMode)
+        assertEquals(1.45, parsedGpsGsa.pdop!!, 1e-6)
+        assertEquals(0.78, parsedGpsGsa.hdop!!, 1e-6)
+        assertEquals(1.22, parsedGpsGsa.vdop!!, 1e-6)
+        assertEquals(1, parsedGpsGsa.systemId)
+        assertEquals(setOf(5, 12, 24), parsedGpsGsa.usedPrns)
+
+        val parsedGalGsa = NmeaParser.parseGsa(gsaGal)
+        assertNotNull(parsedGalGsa)
+        assertEquals(3, parsedGalGsa!!.systemId)
+
+        // Multi-sentence GPS GSV (med NMEA 4.11 signalId = 1) + Galileo GSV
+        val gsvGp1 = withNmeaChecksum("GPGSV,2,1,05,05,72,045,42,12,45,180,39,24,15,270,35,31,10,315,22,1")
+        val gsvGp2 = withNmeaChecksum("GPGSV,2,2,05,08,85,010,44,1")
+        val gsvGa1 = withNmeaChecksum("GAGSV,1,1,02,11,60,090,41,19,20,210,33,7")
+
+        val tracker = GnssSatelliteTracker()
+        val t0 = 1_000_000L
+        tracker.onGsa(parsedGpsGsa, t0)
+        tracker.onGsa(parsedGalGsa, t0)
+
+        assertFalse(tracker.onGsv(NmeaParser.parseGsv(gsvGp1)!!, t0))
+        assertTrue(tracker.onGsv(NmeaParser.parseGsv(gsvGp2)!!, t0))
+        assertTrue(tracker.onGsv(NmeaParser.parseGsv(gsvGa1)!!, t0))
+
+        val dop = tracker.currentDop()
+        assertEquals(0.78, dop.hdop!!, 1e-6)
+        assertEquals(1.22, dop.vdop!!, 1e-6)
+        assertEquals(1.45, dop.pdop!!, 1e-6)
+        assertEquals("3D", dop.fixModeLabel())
+
+        val sats = tracker.currentSatellites(t0 + 100L)
+        assertEquals(7, sats.size)
+
+        val satG12 = sats.first { it.constellation == GnssConstellation.GPS && it.prn == 12 }
+        assertTrue(satG12.usedInFix)
+        assertEquals(45, satG12.elevationDeg)
+        assertEquals(180, satG12.azimuthDeg)
+
+        val satG31 = sats.first { it.constellation == GnssConstellation.GPS && it.prn == 31 }
+        assertFalse(satG31.usedInFix)
+
+        val satE11 = sats.first { it.constellation == GnssConstellation.GALILEO && it.prn == 11 }
+        assertTrue(satE11.usedInFix)
+        assertEquals("E11", satE11.shortLabel())
+    }
+
+    @Test
+    fun testSkyplotPolarProjection() {
+        // Zenith (90° elevation) -> exakt i mitten (0, 0)
+        val zenith = SkyplotView.polarToNormalized(90.0, 123.0)
+        assertEquals(0.0, zenith.first, 1e-9)
+        assertEquals(0.0, zenith.second, 1e-9)
+
+        // Horisont (0° elevation) i norr (0°) -> (0, 1)
+        val north = SkyplotView.polarToNormalized(0.0, 0.0)
+        assertEquals(0.0, north.first, 1e-9)
+        assertEquals(1.0, north.second, 1e-9)
+
+        // Horisont i öster (90°) -> (1, 0)
+        val east = SkyplotView.polarToNormalized(0.0, 90.0)
+        assertEquals(1.0, east.first, 1e-9)
+        assertEquals(0.0, east.second, 1e-9)
+
+        // Horisont i söder (180°) -> (0, -1)
+        val south = SkyplotView.polarToNormalized(0.0, 180.0)
+        assertEquals(0.0, south.first, 1e-9)
+        assertEquals(-1.0, south.second, 1e-9)
+
+        // Horisont i väster (270°) -> (-1, 0)
+        val west = SkyplotView.polarToNormalized(0.0, 270.0)
+        assertEquals(-1.0, west.first, 1e-9)
+        assertEquals(0.0, west.second, 1e-9)
+
+        // 45° elevation i öster -> halvvägs ut (0.5, 0)
+        val midEast = SkyplotView.polarToNormalized(45.0, 90.0)
+        assertEquals(0.5, midEast.first, 1e-9)
+        assertEquals(0.0, midEast.second, 1e-9)
+    }
+
+    @Test
+    fun testCsvExporterAppendWithoutOverwrite() {
+        val tempFile = File.createTempFile("gnss_test_", ".csv")
+        tempFile.delete() // Börja utan fil
+
+        try {
+            val t1 = Instant.parse("2026-12-28T07:45:12Z")
+            val avg1 = AveragedPosition(6580123.456, 674321.789, 25.321, 15)
+            val row1 = PositionCsvExporter.formatCsvRow(t1, avg1, "RTK Fix", 0.72, 1.15, 1.36)
+
+            // Första sparningen skapar filen med header + rad 1
+            val existedFirst = PositionCsvExporter.appendToFile(tempFile, row1)
+            assertFalse(existedFirst)
+
+            // Andra sparningen får INTE skriva över, utan bara lägga till rad 2
+            val t2 = Instant.parse("2026-12-28T07:46:30Z")
+            val avg2 = AveragedPosition(6580124.000, 674322.000, 25.400, 30)
+            val row2 = PositionCsvExporter.formatCsvRow(t2, avg2, "RTK Float", 1.10, 1.80, 2.11)
+
+            val existedSecond = PositionCsvExporter.appendToFile(tempFile, row2)
+            assertTrue(existedSecond)
+
+            val lines = tempFile.readLines(Charsets.UTF_8)
+            assertEquals(3, lines.size)
+            assertEquals(PositionCsvExporter.CSV_HEADER, lines[0])
+            assertEquals("2026-12-28,07:45:12,6580123.456,674321.789,25.321,15,RTK Fix,0.72,1.15,1.36", lines[1])
+            assertEquals("2026-12-28,07:46:30,6580124.000,674322.000,25.400,30,RTK Float,1.10,1.80,2.11", lines[2])
+        } finally {
+            tempFile.delete()
+        }
     }
 }

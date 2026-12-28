@@ -49,4 +49,9 @@
     <string name="btn_ortofoto">Ortofoto</string>
     <string name="btn_zoom_in">Zooma +</string>
     <string name="btn_zoom_out">Zooma −</string>
+
+    <string name="btn_save">Spara</string>
+    <string name="label_dop_solution">Lösning &amp; DOP (HDOP / VDOP / PDOP)</string>
+    <string name="dop_solution_placeholder">Lösning: ---\nHDOP: ---  •  VDOP: ---  •  PDOP: ---</string>
+    <string name="skyplot_title">Satelliter (Skyplot)</string>
 </resources>
