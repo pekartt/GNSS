@@ -13,7 +13,9 @@ data class GgaData(
     val hdop: Double?,
     val altitudeMsl: Double,
     val geoidSeparation: Double?,
-    val ellipsoidalHeight: Double
+    val ellipsoidalHeight: Double,
+    val diffAgeSeconds: Double? = null,
+    val diffStationId: String? = null
 ) {
     /**
      * true om GNSS-mottagaren har en differentiell / RTK-korrigerad position (DGNSS, RTK Float eller RTK Fixed).
@@ -180,6 +182,8 @@ object NmeaParser {
         val hdop = fields[8].toDoubleOrNull()
         val altitudeMsl = fields[9].toDoubleOrNull() ?: return null
         val geoidSeparation = fields.getOrNull(11)?.toDoubleOrNull()
+        val diffAgeSeconds = fields.getOrNull(13)?.trim()?.toDoubleOrNull()
+        val diffStationId = fields.getOrNull(14)?.trim()?.ifEmpty { null }
 
         // I NMEA GGA gäller: h_ellipsoid = H_MSL + N_geoid
         val ellipsoidalHeight = if (geoidSeparation != null) {
@@ -198,7 +202,9 @@ object NmeaParser {
             hdop = hdop,
             altitudeMsl = altitudeMsl,
             geoidSeparation = geoidSeparation,
-            ellipsoidalHeight = ellipsoidalHeight
+            ellipsoidalHeight = ellipsoidalHeight,
+            diffAgeSeconds = diffAgeSeconds,
+            diffStationId = diffStationId
         )
     }
 

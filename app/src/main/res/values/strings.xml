@@ -40,7 +40,7 @@
 
     <string name="dialog_settings_title_all">Inställningar</string>
     <string name="section_ntrip">NTRIP-anslutning</string>
-    <string name="section_geotorget_stac">Geotorget – Ortofoto Nedladdning (STAC)</string>
+    <string name="section_geotorget_stac">Geotorget – Ortofoto &amp; Jonosfär Direkt</string>
     <string name="hint_geotorget_stac_url">STAC-URL (standard: stac-bild/v1)</string>
     <string name="hint_geotorget_user">Geotorget användarnamn</string>
     <string name="hint_geotorget_pass">Geotorget lösenord</string>
@@ -52,8 +52,12 @@
 
     <string name="btn_save">Spara</string>
     <string name="label_dop_solution">Lösning, DOP &amp; precision (GST)</string>
-    <string name="dop_solution_placeholder">Lösning: ---\nHDOP: ---  •  VDOP: ---  •  PDOP: ---\nPrecision (GST 1σ): ---</string>
+    <string name="dop_solution_placeholder">Lösning: ---  •  Korr.ålder: ---\nHDOP: ---  •  VDOP: ---  •  PDOP: ---\nPrecision (GST 1σ): ---</string>
     <string name="plot_spread_placeholder">Faktisk spridning (1σ): --- (kräver minst 2 mätningar)</string>
+    <string name="jonosfar_title">Jonosfär (Swepos)</string>
+    <string name="btn_refresh_jonosfar">Uppdatera</string>
+    <string name="jonosfar_placeholder_value">Variabilitet: ---</string>
+    <string name="jonosfar_placeholder_desc">Väntar på GNSS-position för att hämta jonosfärsvariabilitet från Jonosfär Direkt.</string>
     <string name="skyplot_title">Satelliter (Skyplot)</string>
 
     <string name="section_screen_orientation">Skärmorientering</string>

@@ -36,6 +36,9 @@ import com.gnss.ntrip.geodesy.Swen17GeoidModel
 import com.gnss.ntrip.geodesy.Sweref99TmConverter
 import com.gnss.ntrip.geodesy.TargetDistanceCalculator
 import com.gnss.ntrip.geotorget.GeotorgetStacClient
+import com.gnss.ntrip.geotorget.JonosfarDirektClient
+import com.gnss.ntrip.geotorget.JonosfarLevel
+import com.gnss.ntrip.geotorget.JonosfarReading
 import com.gnss.ntrip.gnss.AveragedPosition
 import com.gnss.ntrip.gnss.GgaData
 import com.gnss.ntrip.gnss.GnssSatelliteTracker
@@ -93,6 +96,10 @@ class MainActivity : AppCompatActivity() {
     private var ortoZoomIndex: Int = 2 // Standard: 15 m halvradie (30 × 30 m)
     private var ortoFetchJob: Job? = null
 
+    private var jonosfarFetchJob: Job? = null
+    private var lastJonosfarFetchMs: Long = 0L
+    private var lastJonosfarReading: JonosfarReading? = null
+
     private val blePermissionLauncher = registerForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions()
     ) { grants ->
@@ -132,6 +139,7 @@ class MainActivity : AppCompatActivity() {
         setupButtons()
         setupRadiusButtons()
         setupOrtofotoControls()
+        setupJonosfarControls()
         setupTargetControls()
     }
 
@@ -405,6 +413,116 @@ class MainActivity : AppCompatActivity() {
     }
 
     // -------------------------------------------------------------------------
+    // Jonosfär Direkt (Lantmäteriet / Swepos)
+    // -------------------------------------------------------------------------
+
+    private fun setupJonosfarControls() {
+        updateJonosfarIdleUi()
+        binding.btnRefreshJonosfar.setOnClickListener {
+            requestJonosfarUpdate(force = true)
+        }
+    }
+
+    private fun updateJonosfarIdleUi() {
+        if (lastJonosfarReading != null) return
+        val gt = settingsRepository.loadGeotorget()
+        binding.tvJonosfarValue.text = getString(R.string.jonosfar_placeholder_value)
+        binding.tvJonosfarValue.setTextColor(getColor(R.color.status_idle))
+        binding.tvJonosfarExplanation.text = if (gt.username.isBlank() || gt.password.isBlank()) {
+            "Ange inloggning till Geotorget under Inställningar för att hämta jonosfärsvariabilitet (Jonosfär Direkt)."
+        } else {
+            getString(R.string.jonosfar_placeholder_desc)
+        }
+    }
+
+    private fun requestJonosfarUpdate(force: Boolean) {
+        val gt = settingsRepository.loadGeotorget()
+        if (gt.username.isBlank() || gt.password.isBlank()) {
+            if (force) {
+                Toast.makeText(
+                    this,
+                    "Ange inloggning för Geotorget under Inställningar.",
+                    Toast.LENGTH_LONG
+                ).show()
+                showSettingsDialog()
+            } else {
+                updateJonosfarIdleUi()
+            }
+            return
+        }
+
+        val gga = latestGga
+        if (gga == null) {
+            if (force) {
+                Toast.makeText(this, "Väntar på GNSS-position först.", Toast.LENGTH_SHORT).show()
+            }
+            return
+        }
+
+        val now = System.currentTimeMillis()
+        if (!force) {
+            if (jonosfarFetchJob?.isActive == true) return
+            if (lastJonosfarFetchMs > 0L && now - lastJonosfarFetchMs < JONOSFAR_REFRESH_INTERVAL_MS) {
+                return
+            }
+        }
+        lastJonosfarFetchMs = now
+        fetchJonosfar(gt, gga.latitudeDeg, gga.longitudeDeg)
+    }
+
+    private fun fetchJonosfar(
+        settings: GeotorgetSettings,
+        latitudeDeg: Double,
+        longitudeDeg: Double
+    ) {
+        jonosfarFetchJob?.cancel()
+        binding.progressJonosfar.visibility = View.VISIBLE
+        binding.btnRefreshJonosfar.isEnabled = false
+        if (lastJonosfarReading == null) {
+            binding.tvJonosfarExplanation.text = "Hämtar jonosfärsvariabilitet från Jonosfär Direkt…"
+        }
+
+        jonosfarFetchJob = lifecycleScope.launch {
+            val result = JonosfarDirektClient.fetchLatest(
+                settings = settings,
+                latitudeDeg = latitudeDeg,
+                longitudeDeg = longitudeDeg
+            )
+            binding.progressJonosfar.visibility = View.GONE
+            binding.btnRefreshJonosfar.isEnabled = true
+
+            result.onSuccess { reading ->
+                lastJonosfarReading = reading
+                val timePart = reading.formattedTimeShort()
+                    .takeIf { it.isNotBlank() }
+                    ?.let { "  •  $it GPS" }
+                    .orEmpty()
+                binding.tvJonosfarValue.text = String.format(
+                    Locale.US,
+                    "Variabilitet: %.1f mm (%s)%s",
+                    reading.variabilityMm,
+                    reading.assessment.shortLabel,
+                    timePart
+                )
+                val colorRes = when (reading.assessment.level) {
+                    JonosfarLevel.LOW -> R.color.status_ok
+                    JonosfarLevel.MODERATE -> R.color.status_warn
+                    JonosfarLevel.HIGH -> R.color.danger
+                }
+                binding.tvJonosfarValue.setTextColor(getColor(colorRes))
+                binding.tvJonosfarExplanation.text = reading.assessment.explanation
+            }.onFailure { err ->
+                if (lastJonosfarReading == null) {
+                    binding.tvJonosfarValue.text = getString(R.string.jonosfar_placeholder_value)
+                    binding.tvJonosfarValue.setTextColor(getColor(R.color.danger))
+                }
+                binding.tvJonosfarExplanation.text =
+                    "Jonosfär Direkt: ${err.message ?: "Kunde inte hämta data"}"
+            }
+        }
+    }
+
+    // -------------------------------------------------------------------------
     // 1. Inställningar-dialog (NTRIP + Lantmäteriet Geotorget STAC)
     // -------------------------------------------------------------------------
 
@@ -594,6 +712,10 @@ class MainActivity : AppCompatActivity() {
 
                 fetchJob?.cancel()
                 updateOrtofotoIdleMessage()
+                updateJonosfarIdleUi()
+                if (latestGga != null && gtUser.isNotBlank() && gtPass.isNotBlank()) {
+                    requestJonosfarUpdate(force = true)
+                }
 
                 Toast.makeText(this, "Inställningar sparade", Toast.LENGTH_SHORT).show()
                 dialog.dismiss()
@@ -758,6 +880,7 @@ class MainActivity : AppCompatActivity() {
     private fun connectToBleDevice(deviceItem: BleDeviceItem) {
         nmeaAssembler.clear()
         satelliteTracker.clear()
+        latestGga = null
         latestFixQuality = null
         latestGst = null
         runOnUiThread {
@@ -922,6 +1045,9 @@ class MainActivity : AppCompatActivity() {
         val ggaFixOnly = NmeaParser.parseGgaFixQuality(sentence)
         if (ggaFixOnly != null) {
             latestFixQuality = ggaFixOnly
+            if (ggaFixOnly == 0) {
+                latestGga = null
+            }
             runOnUiThread { updateDopSolutionUi() }
             return
         }
@@ -965,6 +1091,9 @@ class MainActivity : AppCompatActivity() {
             .takeIf { it.isNotEmpty() && fixQ != null && fixQ > 0 }
             ?.let { " ($it)" }
             .orEmpty()
+        val diffAgeStr = latestGga?.diffAgeSeconds?.let {
+            String.format(Locale.US, "%.1f s", it)
+        } ?: "---"
 
         val hdopStr = dop.hdop?.let { String.format(Locale.US, "%.2f", it) } ?: "---"
         val vdopStr = dop.vdop?.let { String.format(Locale.US, "%.2f", it) } ?: "---"
@@ -983,7 +1112,7 @@ class MainActivity : AppCompatActivity() {
         }
 
         binding.etDopSolution.setText(
-            "Lösning: $fixLabel$modeSuffix\nHDOP: $hdopStr  •  VDOP: $vdopStr  •  PDOP: $pdopStr\n$precisionLine"
+            "Lösning: $fixLabel$modeSuffix  •  Korr.ålder: $diffAgeStr\nHDOP: $hdopStr  •  VDOP: $vdopStr  •  PDOP: $pdopStr\n$precisionLine"
         )
     }
 
@@ -1040,6 +1169,7 @@ class MainActivity : AppCompatActivity() {
             binding.btnSave.isEnabled = avg.sampleCount > 0
             updateDopSolutionUi()
             updatePlotSpreadUi(avg)
+            requestJonosfarUpdate(force = false)
 
             binding.positionPlotView.addPoint(
                 northing = pos.northing,
@@ -1148,6 +1278,7 @@ class MainActivity : AppCompatActivity() {
 
     private fun shutdownAllConnections() {
         ortoFetchJob?.cancel()
+        jonosfarFetchJob?.cancel()
         bleGnssManager.disconnect()
         ntripClient.disconnect()
     }
@@ -1160,5 +1291,6 @@ class MainActivity : AppCompatActivity() {
     companion object {
         private const val BLE_SCAN_DURATION_MS = 15_000L
         private const val GGA_UPLINK_INTERVAL_MS = 2_000L
+        private const val JONOSFAR_REFRESH_INTERVAL_MS = 60_000L
     }
 }

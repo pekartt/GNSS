@@ -7,6 +7,8 @@ import com.gnss.ntrip.geodesy.Sweref99TmConverter
 import com.gnss.ntrip.geodesy.Sweref99TmPosition
 import com.gnss.ntrip.geotorget.CogRangeReader
 import com.gnss.ntrip.geotorget.GeotorgetStacClient
+import com.gnss.ntrip.geotorget.JonosfarDirektClient
+import com.gnss.ntrip.geotorget.JonosfarLevel
 import com.gnss.ntrip.geotorget.RangeByteSource
 import com.gnss.ntrip.gnss.AveragedPosition
 import com.gnss.ntrip.gnss.GnssConstellation
@@ -120,6 +122,8 @@ class GnssGeodesyTests {
         assertEquals(25.40, gga.altitudeMsl, 1e-6)
         assertEquals(23.01, gga.geoidSeparation!!, 1e-6)
         assertEquals(48.41, gga.ellipsoidalHeight, 1e-6)
+        assertEquals(1.0, gga.diffAgeSeconds!!, 1e-6)
+        assertEquals("0000", gga.diffStationId)
     }
 
     @Test
@@ -780,5 +784,41 @@ class GnssGeodesyTests {
 
         avg.reset()
         assertNull(avg.current())
+    }
+
+    @Test
+    fun testJonosfarDirektClientParsingAndThresholds() {
+        val url = JonosfarDirektClient.buildLatestUrl(59.329300, 18.068600)
+        assertEquals(
+            "https://api.lantmateriet.se/iono/1.0/variabilities/latest?latitude=59.329300&longitude=18.068600",
+            url
+        )
+
+        val sampleJson = """
+            {"gpsTime": "2025-11-07T23:59:30", "variability": 7.98280972865733}
+        """.trimIndent()
+        val reading = JonosfarDirektClient.parseLatestResponse(sampleJson)
+        assertEquals("2025-11-07T23:59:30", reading.gpsTime)
+        assertEquals("23:59:30", reading.formattedTimeShort())
+        assertEquals(7.98280972865733, reading.variabilityMm, 1e-9)
+        assertEquals(JonosfarLevel.LOW, reading.assessment.level)
+        assertEquals(JonosfarDirektClient.EXPLANATION_LOW, reading.assessment.explanation)
+
+        // Gränsvärden enligt Swepos jonosfärsmonitor: < 10, 10..20, > 20
+        val lowEdge = JonosfarDirektClient.assessVariability(9.99)
+        assertEquals(JonosfarLevel.LOW, lowEdge.level)
+        assertEquals(JonosfarDirektClient.EXPLANATION_LOW, lowEdge.explanation)
+
+        val modLower = JonosfarDirektClient.assessVariability(10.0)
+        assertEquals(JonosfarLevel.MODERATE, modLower.level)
+        assertEquals(JonosfarDirektClient.EXPLANATION_MODERATE, modLower.explanation)
+
+        val modUpper = JonosfarDirektClient.assessVariability(20.0)
+        assertEquals(JonosfarLevel.MODERATE, modUpper.level)
+        assertEquals(JonosfarDirektClient.EXPLANATION_MODERATE, modUpper.explanation)
+
+        val highEdge = JonosfarDirektClient.assessVariability(20.01)
+        assertEquals(JonosfarLevel.HIGH, highEdge.level)
+        assertEquals(JonosfarDirektClient.EXPLANATION_HIGH, highEdge.explanation)
     }
 }
