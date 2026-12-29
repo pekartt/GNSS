@@ -12,7 +12,7 @@
     <string name="btn_bluetooth">Bluetooth-anslutning</string>
     <string name="btn_ntrip">NTRIP</string>
     <string name="btn_ntrip_disconnect">NTRIP (Koppla ner)</string>
-    <string name="btn_reset">Reset</string>
+    <string name="btn_reset">Nollställ</string>
     <string name="btn_exit">Avsluta</string>
 
     <string name="dialog_settings_title">NTRIP-inställningar</string>
@@ -46,7 +46,7 @@
     <string name="hint_geotorget_pass">Geotorget lösenord</string>
 
     <string name="ortofoto_title">Ortofoto (SWEREF 99 TM)</string>
-    <string name="btn_ortofoto">Ortofoto</string>
+    <string name="btn_ortofoto">Hämta ortofoto</string>
     <string name="btn_zoom_in">Zooma +</string>
     <string name="btn_zoom_out">Zooma −</string>
 
@@ -71,4 +71,9 @@
     <string name="target_distance_placeholder">Ange mål-Northing och mål-Easting</string>
     <string name="label_target_height_diff">Höjdskillnad från medelvärdet (RH 2000)</string>
     <string name="target_height_diff_placeholder">Ange mål-höjd (RH 2000)</string>
+
+    <string name="ubx_log_title">Rådataloggning (UBX)</string>
+    <string name="btn_ubx_log_start">Starta UBX-loggning</string>
+    <string name="btn_ubx_log_stop">Stoppa UBX-loggning</string>
+    <string name="ubx_log_idle">Ej aktiv • Sparas som &lt;UTC&gt;.ubx i Documents/GnssNtrip</string>
 </resources>

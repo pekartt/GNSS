@@ -907,4 +907,95 @@ class GnssGeodesyTests {
             )
         )
     }
+
+    @Test
+    fun testUbxStreamDemuxerAndRawLogger() {
+        // UTC-filnamn format: yyyyMMdd_HHmmss.ubx
+        val ts = Instant.parse("2026-12-29T18:55:30Z")
+        assertEquals("20261229_185530.ubx", com.gnss.ntrip.data.UbxRawLogger.formatFileNameUtc(ts))
+        assertEquals("512 B", com.gnss.ntrip.data.UbxRawLogger.formatByteCount(512))
+        assertEquals("2.0 kB", com.gnss.ntrip.data.UbxRawLogger.formatByteCount(2048))
+
+        // Bygg en UBX-RXM-RAWX-ram med bl.a. '$' (0x24) och '\n' (0x0A) inuti payload
+        // samt en UBX-RXM-SFRBX-ram och en skadad UBX-ram + en giltig NMEA-mening emellan
+        val rawxPayload = byteArrayOf(0x01, 0x24, 0x0A, 0x0D, 0x55, 0xAA.toByte(), 0x10, 0x20)
+        val rawxFrame = com.gnss.ntrip.gnss.UbxStreamDemuxer.buildFrame(
+            com.gnss.ntrip.gnss.UbxFrame.CLASS_RXM,
+            com.gnss.ntrip.gnss.UbxFrame.ID_RXM_RAWX,
+            rawxPayload
+        )
+        val sfrbxPayload = byteArrayOf(0x00, 0x05, 0x01, 0x02, 0x03, 0x04)
+        val sfrbxFrame = com.gnss.ntrip.gnss.UbxStreamDemuxer.buildFrame(
+            com.gnss.ntrip.gnss.UbxFrame.CLASS_RXM,
+            com.gnss.ntrip.gnss.UbxFrame.ID_RXM_SFRBX,
+            sfrbxPayload
+        )
+        // Skadad ram (fel checksumma -> ska INTE sparas) utan '$'/radbrytning
+        val badPayload = byteArrayOf(0x01, 0x02, 0x03, 0x04)
+        val badFrame = com.gnss.ntrip.gnss.UbxStreamDemuxer.buildFrame(
+            com.gnss.ntrip.gnss.UbxFrame.CLASS_RXM,
+            com.gnss.ntrip.gnss.UbxFrame.ID_RXM_RAWX,
+            badPayload
+        ).also { it[it.lastIndex] = (it[it.lastIndex].toInt() xor 0xFF).toByte() }
+
+        val nmeaSentence = withNmeaChecksum("GNGGA,123519.00,5919.7610,N,01804.1160,E,4,12,0.7,25.40,M,23.01,M,1.0,0000")
+        val combined = rawxFrame + (nmeaSentence + "\r\n").toByteArray(Charsets.US_ASCII) + badFrame + sfrbxFrame
+
+        // Mata in i små BLE-liknande bitar (7 bytes åt gången) för att testa splittrade ramar
+        val demuxer = com.gnss.ntrip.gnss.UbxStreamDemuxer()
+        val nmeaAssembler = NmeaLineAssembler()
+        val extractedUbx = mutableListOf<com.gnss.ntrip.gnss.UbxFrame>()
+        val extractedNmea = mutableListOf<String>()
+
+        var offset = 0
+        while (offset < combined.size) {
+            val end = minOf(offset + 7, combined.size)
+            val chunk = combined.copyOfRange(offset, end)
+            val res = demuxer.feed(chunk)
+            extractedUbx.addAll(res.ubxFrames)
+            if (res.nonUbxBytes.isNotEmpty()) {
+                extractedNmea.addAll(nmeaAssembler.append(res.nonUbxBytes))
+            }
+            offset = end
+        }
+
+        // Endast de 2 giltiga UBX-ramarna (RAWX + SFRBX) ska ha extraherats; den skadade filtrerades bort
+        assertEquals(2, extractedUbx.size)
+        assertTrue(extractedUbx[0].isRxmRawx)
+        assertFalse(extractedUbx[0].isRxmSfrbx)
+        assertTrue(extractedUbx[0].rawBytes.contentEquals(rawxFrame))
+
+        assertTrue(extractedUbx[1].isRxmSfrbx)
+        assertFalse(extractedUbx[1].isRxmRawx)
+        assertTrue(extractedUbx[1].rawBytes.contentEquals(sfrbxFrame))
+
+        // NMEA-meningen ska ha passerat opåverkad av 0x24 ('$') och 0x0A ('\n') inuti giltig RAWX-payload
+        assertEquals(1, extractedNmea.size)
+        val gga = NmeaParser.parseGga(extractedNmea[0])
+        assertNotNull(gga)
+        assertEquals(4, gga!!.fixQuality)
+
+        // Testa UbxRawLogger mot en temporär .ubx-fil
+        val tmpFile = File.createTempFile("gnss_test_", ".ubx")
+        try {
+            val logger = com.gnss.ntrip.data.UbxRawLogger()
+            logger.startToFile(tmpFile)
+            assertTrue(logger.isLogging)
+            for (f in extractedUbx) {
+                logger.writeFrame(f)
+            }
+            val finalStats = logger.stop()
+            assertNotNull(finalStats)
+            assertFalse(logger.isLogging)
+            assertEquals(2L, finalStats!!.totalFrames)
+            assertEquals(1L, finalStats.rawxFrames)
+            assertEquals(1L, finalStats.sfrbxFrames)
+            assertEquals((rawxFrame.size + sfrbxFrame.size).toLong(), finalStats.totalBytes)
+
+            val savedBytes = tmpFile.readBytes()
+            assertTrue(savedBytes.contentEquals(rawxFrame + sfrbxFrame))
+        } finally {
+            tmpFile.delete()
+        }
+    }
 }

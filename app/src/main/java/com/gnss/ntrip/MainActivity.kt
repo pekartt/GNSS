@@ -33,6 +33,8 @@ import com.gnss.ntrip.data.NtripSettings
 import com.gnss.ntrip.data.PositionCsvExporter
 import com.gnss.ntrip.data.ScreenOrientationMode
 import com.gnss.ntrip.data.SettingsRepository
+import com.gnss.ntrip.data.UbxLogStats
+import com.gnss.ntrip.data.UbxRawLogger
 import com.gnss.ntrip.databinding.ActivityMainBinding
 import com.gnss.ntrip.geodesy.GeodeticCoordinate
 import com.gnss.ntrip.geodesy.Swen17GeoidModel
@@ -50,6 +52,7 @@ import com.gnss.ntrip.gnss.NmeaLineAssembler
 import com.gnss.ntrip.gnss.NmeaParser
 import com.gnss.ntrip.gnss.PositionAverager
 import com.gnss.ntrip.gnss.Rtcm3Parser
+import com.gnss.ntrip.gnss.UbxStreamDemuxer
 import com.gnss.ntrip.ntrip.NtripClient
 import com.gnss.ntrip.ntrip.NtripMountpoint
 import com.google.android.material.button.MaterialButton
@@ -69,6 +72,8 @@ class MainActivity : AppCompatActivity() {
     private lateinit var bleGnssManager: BleGnssManager
     private lateinit var ntripClient: NtripClient
 
+    private val ubxStreamDemuxer = UbxStreamDemuxer()
+    private val ubxRawLogger = UbxRawLogger()
     private val nmeaAssembler = NmeaLineAssembler()
     private val rtcm3Parser = Rtcm3Parser()
     private val positionAverager = PositionAverager()
@@ -94,6 +99,7 @@ class MainActivity : AppCompatActivity() {
     private var totalRtcmFrames: Long = 0L
     private var lastRtcmStationId: Int? = null
     private var lastRtcmUiUpdateMs: Long = 0L
+    private var lastUbxUiUpdateMs: Long = 0L
 
     private val ortoHalfSpansMeters = doubleArrayOf(5.0, 10.0, 15.0, 30.0, 60.0, 150.0, 300.0, 600.0)
     private var ortoZoomIndex: Int = 2 // Standard: 15 m halvradie (30 × 30 m)
@@ -280,6 +286,10 @@ class MainActivity : AppCompatActivity() {
             saveCurrentMeanToCsv()
         }
 
+        binding.btnUbxLog.setOnClickListener {
+            toggleUbxLogging()
+        }
+
         binding.btnExit.setOnClickListener {
             exitApplication()
         }
@@ -372,7 +382,7 @@ class MainActivity : AppCompatActivity() {
         if (binding.ortofotoMapView.currentTile() == null) {
             binding.ortofotoMapView.setStatusMessage(
                 if (gt.hasCredentials) {
-                    "Tryck på 'Ortofoto' för att hämta ortofoto i SWEREF 99 TM"
+                    "Tryck på 'Hämta ortofoto' för att hämta ortofoto i SWEREF 99 TM"
                 } else {
                     "Ange inloggning till Geotorget under Inställningar för Ortofoto Nedladdning (SWEREF 99 TM)"
                 }
@@ -941,6 +951,10 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun connectToBleDevice(deviceItem: BleDeviceItem) {
+        if (ubxRawLogger.isLogging) {
+            stopUbxLogging(showToast = true)
+        }
+        ubxStreamDemuxer.clear()
         nmeaAssembler.clear()
         satelliteTracker.clear()
         latestGga = null
@@ -969,16 +983,58 @@ class MainActivity : AppCompatActivity() {
                 }
 
                 override fun onDataReceived(bytes: ByteArray) {
-                    val sentences = nmeaAssembler.append(bytes)
-                    for (sentence in sentences) {
-                        handleIncomingNmeaSentence(sentence)
+                    val demuxed = ubxStreamDemuxer.feed(bytes)
+                    if (demuxed.ubxFrames.isNotEmpty() && ubxRawLogger.isLogging) {
+                        var latestStats: UbxLogStats? = null
+                        for (frame in demuxed.ubxFrames) {
+                            try {
+                                latestStats = ubxRawLogger.writeFrame(frame)
+                            } catch (e: Exception) {
+                                val stopped = ubxRawLogger.stop()
+                                runOnUiThread {
+                                    updateUbxLogStoppedUi(stopped, errorMessage = e.message ?: "Skrivfel")
+                                    Toast.makeText(
+                                        this@MainActivity,
+                                        "UBX-loggning stoppades p.g.a. skrivfel: ${e.message}",
+                                        Toast.LENGTH_LONG
+                                    ).show()
+                                }
+                                break
+                            }
+                        }
+                        val now = System.currentTimeMillis()
+                        if (latestStats != null && now - lastUbxUiUpdateMs >= 500L) {
+                            lastUbxUiUpdateMs = now
+                            val snap = latestStats
+                            runOnUiThread {
+                                if (ubxRawLogger.isLogging) {
+                                    updateUbxLogActiveUi(snap)
+                                }
+                            }
+                        }
+                    }
+
+                    if (demuxed.nonUbxBytes.isNotEmpty()) {
+                        val sentences = nmeaAssembler.append(demuxed.nonUbxBytes)
+                        for (sentence in sentences) {
+                            handleIncomingNmeaSentence(sentence)
+                        }
                     }
                 }
 
                 override fun onDisconnected(reason: String) {
+                    val stoppedLog = ubxRawLogger.stop()
                     runOnUiThread {
                         binding.tvBleStatus.text = "Bluetooth: Ej ansluten ($reason)"
                         binding.tvBleStatus.setTextColor(getColor(R.color.status_idle))
+                        if (stoppedLog != null) {
+                            updateUbxLogStoppedUi(stoppedLog)
+                            Toast.makeText(
+                                this@MainActivity,
+                                "UBX-loggning avslutad (Bluetooth frånkopplad): ${stoppedLog.displayPath}",
+                                Toast.LENGTH_LONG
+                            ).show()
+                        }
                     }
                 }
 
@@ -1334,6 +1390,108 @@ class MainActivity : AppCompatActivity() {
         Toast.makeText(this, "Medelvärden och plottade punkter nollställda", Toast.LENGTH_SHORT).show()
     }
 
+    private fun toggleUbxLogging() {
+        if (ubxRawLogger.isLogging) {
+            stopUbxLogging(showToast = true)
+            return
+        }
+
+        if (!bleGnssManager.isConnected) {
+            Toast.makeText(
+                this,
+                "Anslut Bluetooth-enheten först innan du startar UBX-loggning.",
+                Toast.LENGTH_LONG
+            ).show()
+            return
+        }
+
+        binding.btnUbxLog.isEnabled = false
+        lifecycleScope.launch {
+            val result = withContext(Dispatchers.IO) {
+                runCatching { ubxRawLogger.start(applicationContext) }
+            }
+            binding.btnUbxLog.isEnabled = true
+
+            result.onSuccess { stats ->
+                lastUbxUiUpdateMs = 0L
+                updateUbxLogActiveUi(stats)
+                Toast.makeText(
+                    this@MainActivity,
+                    "UBX-loggning startad: ${stats.displayPath}",
+                    Toast.LENGTH_SHORT
+                ).show()
+            }.onFailure { err ->
+                Toast.makeText(
+                    this@MainActivity,
+                    "Kunde inte starta UBX-loggning: ${err.message ?: "okänt fel"}",
+                    Toast.LENGTH_LONG
+                ).show()
+            }
+        }
+    }
+
+    private fun stopUbxLogging(showToast: Boolean) {
+        val stopped = ubxRawLogger.stop()
+        updateUbxLogStoppedUi(stopped)
+        if (showToast && stopped != null) {
+            Toast.makeText(
+                this,
+                "UBX-logg sparad: ${stopped.displayPath} (${stopped.totalFrames} paket, ${UbxRawLogger.formatByteCount(stopped.totalBytes)})",
+                Toast.LENGTH_LONG
+            ).show()
+        }
+    }
+
+    private fun updateUbxLogActiveUi(stats: UbxLogStats) {
+        binding.btnUbxLog.text = getString(R.string.btn_ubx_log_stop)
+        binding.btnUbxLog.backgroundTintList = ColorStateList.valueOf(getColor(R.color.status_warn))
+        binding.btnUbxLog.setTextColor(getColor(android.R.color.white))
+
+        val elapsedSec = ((System.currentTimeMillis() - stats.startedAtMs).coerceAtLeast(0L)) / 1000L
+        val dur = formatElapsedDuration(elapsedSec)
+        val sizeText = UbxRawLogger.formatByteCount(stats.totalBytes)
+        binding.tvUbxLogStatus.text = if (stats.totalFrames == 0L) {
+            "Loggar ${stats.fileName} (UTC) • $dur\nVäntar på UBX-paket (RAWX/SFRBX)…"
+        } else {
+            "Loggar ${stats.fileName} (UTC) • $dur\nRAWX: ${stats.rawxFrames} • SFRBX: ${stats.sfrbxFrames} • Totalt: ${stats.totalFrames} paket ($sizeText)"
+        }
+        binding.tvUbxLogStatus.setTextColor(getColor(R.color.status_ok))
+    }
+
+    private fun updateUbxLogStoppedUi(stats: UbxLogStats?, errorMessage: String? = null) {
+        binding.btnUbxLog.text = getString(R.string.btn_ubx_log_start)
+        binding.btnUbxLog.backgroundTintList = ColorStateList.valueOf(getColor(R.color.primary))
+        binding.btnUbxLog.setTextColor(getColor(android.R.color.white))
+
+        when {
+            errorMessage != null -> {
+                binding.tvUbxLogStatus.text = "Fel vid UBX-loggning: $errorMessage"
+                binding.tvUbxLogStatus.setTextColor(getColor(R.color.danger))
+            }
+            stats != null -> {
+                val sizeText = UbxRawLogger.formatByteCount(stats.totalBytes)
+                binding.tvUbxLogStatus.text =
+                    "Sparad: ${stats.displayPath}\nRAWX: ${stats.rawxFrames} • SFRBX: ${stats.sfrbxFrames} • Totalt: ${stats.totalFrames} paket ($sizeText)"
+                binding.tvUbxLogStatus.setTextColor(getColor(R.color.status_idle))
+            }
+            else -> {
+                binding.tvUbxLogStatus.setText(R.string.ubx_log_idle)
+                binding.tvUbxLogStatus.setTextColor(getColor(R.color.status_idle))
+            }
+        }
+    }
+
+    private fun formatElapsedDuration(totalSeconds: Long): String {
+        val hours = totalSeconds / 3600L
+        val minutes = (totalSeconds % 3600L) / 60L
+        val seconds = totalSeconds % 60L
+        return if (hours > 0L) {
+            String.format(Locale.US, "%d:%02d:%02d", hours, minutes, seconds)
+        } else {
+            String.format(Locale.US, "%02d:%02d", minutes, seconds)
+        }
+    }
+
     private fun exitApplication() {
         shutdownAllConnections()
         finishAffinity()
@@ -1343,6 +1501,7 @@ class MainActivity : AppCompatActivity() {
         unregisterJonosfarNetworkCallback()
         ortoFetchJob?.cancel()
         jonosfarFetchJob?.cancel()
+        ubxRawLogger.stop()
         bleGnssManager.disconnect()
         ntripClient.disconnect()
     }
