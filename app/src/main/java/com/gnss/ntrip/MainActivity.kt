@@ -956,6 +956,9 @@ class MainActivity : AppCompatActivity() {
         val sampleCount = positionAverager.current()?.sampleCount ?: 0
         runOnUiThread {
             binding.tvGnssInfo.text = "Fix: Väntar på GNSS-data • Medelvärde: $sampleCount mätningar"
+            binding.etCurrentNorthing.setText(R.string.coord_placeholder)
+            binding.etCurrentEasting.setText(R.string.coord_placeholder)
+            binding.etCurrentHeight.setText(R.string.coord_placeholder)
             binding.skyplotView.clear()
             binding.etDopSolution.setText(R.string.dop_solution_placeholder)
         }
@@ -1172,8 +1175,15 @@ class MainActivity : AppCompatActivity() {
             latestFixQuality = ggaFixOnly
             if (ggaFixOnly == 0) {
                 latestGga = null
+                runOnUiThread {
+                    binding.etCurrentNorthing.setText(R.string.coord_placeholder)
+                    binding.etCurrentEasting.setText(R.string.coord_placeholder)
+                    binding.etCurrentHeight.setText(R.string.coord_placeholder)
+                    updateDopSolutionUi()
+                }
+            } else {
+                runOnUiThread { updateDopSolutionUi() }
             }
-            runOnUiThread { updateDopSolutionUi() }
             return
         }
 
@@ -1288,6 +1298,9 @@ class MainActivity : AppCompatActivity() {
         val avg = positionAverager.addSample(pos)
 
         runOnUiThread {
+            binding.etCurrentNorthing.setText(String.format(Locale.US, "%.3f m", pos.northing))
+            binding.etCurrentEasting.setText(String.format(Locale.US, "%.3f m", pos.easting))
+            binding.etCurrentHeight.setText(String.format(Locale.US, "%.3f m", pos.rh2000Height))
             binding.etNorthing.setText(String.format(Locale.US, "%.3f m", avg.meanNorthing))
             binding.etEasting.setText(String.format(Locale.US, "%.3f m", avg.meanEasting))
             binding.etHeight.setText(String.format(Locale.US, "%.3f m", avg.meanHeightRh2000))
