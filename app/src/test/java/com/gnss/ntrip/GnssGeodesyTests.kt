@@ -998,4 +998,36 @@ class GnssGeodesyTests {
             tmpFile.delete()
         }
     }
+
+    @Test
+    fun testNmeaChecksumRequiredAndMissingGeoidNoDoubleSubtraction() {
+        // 1. Avklippt GGA-mening utan *checksum ska förkastas helt
+        val truncatedGga = "\$GNGGA,123519.00,5919.7610,N,01804.1160,E,4,12,0.7,157.50,M,"
+        assertNull(NmeaParser.parseGga(truncatedGga))
+        assertNull(NmeaParser.parseGgaFixQuality(truncatedGga))
+
+        // 2. Giltig (checksummeverifierad) GGA som saknar geoidseparation (fält 11 tomt)
+        //    får INTE orsaka dubbel subtraktion av SWEN17_RH2000 (~23–36 m fel!)
+        val noGeoidGgaSentence = withNmeaChecksum(
+            "GNGGA,123519.00,5742.5340,N,01158.4760,E,4,12,0.7,157.50,M,,M,1.0,0000"
+        )
+        val gga = NmeaParser.parseGga(noGeoidGgaSentence)
+        assertNotNull(gga)
+        assertNull(gga!!.geoidSeparation)
+        assertFalse(gga.hasEllipsoidalHeight)
+
+        val assetFile = File("src/main/assets/${Swen17GeoidModel.ASSET_FILE_NAME}")
+        val model = FileInputStream(assetFile).use { Swen17GeoidModel.loadFromStream(it) }
+
+        val pos = Sweref99TmConverter.toSweref99TmAndRh2000(
+            input = GeodeticCoordinate(gga.latitudeDeg, gga.longitudeDeg, gga.ellipsoidalHeight),
+            isAlreadySweref99 = true,
+            geoidModel = model,
+            fallbackMslHeight = gga.altitudeMsl,
+            hasEllipsoidalHeight = gga.hasEllipsoidalHeight
+        )
+        assertNull(pos.geoidUndulation)
+        // Ska behålla NMEA MSL-höjden (157.50 m) istället för att dra bort ~35.8 m en gång till!
+        assertEquals(157.50, pos.rh2000Height, 1e-6)
+    }
 }

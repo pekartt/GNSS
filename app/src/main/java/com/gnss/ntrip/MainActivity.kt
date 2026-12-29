@@ -252,10 +252,12 @@ class MainActivity : AppCompatActivity() {
             geoidModel = result.getOrNull()
             geoidLoadError = result.exceptionOrNull()?.let { it.message ?: it.javaClass.simpleName }
             withContext(Dispatchers.Main) {
-                binding.tvGeoidInfo.text = when {
+                val geoidStatus = when {
                     geoidModel != null -> "Geoidmodell: SWEN17_RH2000 laddad (54°–70°N, 10°–25°E)"
                     else -> "Geoidmodell: Laddningsfel (${geoidLoadError ?: "okänt fel"})"
                 }
+                binding.tvCurrentGeoidInfo.text = geoidStatus
+                binding.tvGeoidInfo.text = geoidStatus
             }
         }
     }
@@ -1292,7 +1294,8 @@ class MainActivity : AppCompatActivity() {
             input = inputGeodetic,
             isAlreadySweref99 = isAlreadySweref99,
             geoidModel = geoidModel,
-            fallbackMslHeight = gga.altitudeMsl
+            fallbackMslHeight = gga.altitudeMsl,
+            hasEllipsoidalHeight = gga.hasEllipsoidalHeight
         )
 
         val avg = positionAverager.addSample(pos)
@@ -1332,6 +1335,8 @@ class MainActivity : AppCompatActivity() {
             val geoidText = when {
                 pos.geoidUndulation != null ->
                     String.format(Locale.US, "Geoidmodell: SWEN17_RH2000 (N = %.3f m)", pos.geoidUndulation)
+                !gga.hasEllipsoidalHeight ->
+                    "Geoidmodell: GGA saknar geoidseparation – visar NMEA MSL-höjd"
                 geoidModel == null && geoidLoadError != null ->
                     "Geoidmodell: Laddningsfel (${geoidLoadError}) – visar NMEA MSL-höjd"
                 geoidModel == null ->
@@ -1339,6 +1344,7 @@ class MainActivity : AppCompatActivity() {
                 else ->
                     "Geoidmodell: Utanför SWEN17-området (visar NMEA MSL-höjd)"
             }
+            binding.tvCurrentGeoidInfo.text = geoidText
             binding.tvGeoidInfo.text = geoidText
         }
     }

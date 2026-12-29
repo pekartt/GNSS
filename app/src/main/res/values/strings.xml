@@ -3,7 +3,7 @@
     <string name="app_name">GNSS NTRIP</string>
     <string name="subtitle_crs">SWEREF 99 TM • RH 2000 (SWEN17)</string>
 
-    <string name="current_position_title">Aktuell position</string>
+    <string name="current_position_title">Position</string>
     <string name="label_northing">Northing (SWEREF 99 TM)</string>
     <string name="label_easting">Easting (SWEREF 99 TM)</string>
     <string name="label_height">Höjd (RH 2000)</string>

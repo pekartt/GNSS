@@ -23,6 +23,12 @@ data class GgaData(
     val isDifferentiallyCorrected: Boolean
         get() = fixQuality == 2 || fixQuality == 4 || fixQuality == 5
 
+    /**
+     * true endast om GGA innehöll geoidseparation (fält 11) så att verklig ellipsoidhöjd kunde beräknas.
+     */
+    val hasEllipsoidalHeight: Boolean
+        get() = geoidSeparation != null
+
     fun fixQualityLabel(): String = fixQualityLabel(fixQuality)
 
     companion object {
@@ -151,8 +157,8 @@ object NmeaParser {
         val trimmed = sentence.trim()
         if (!trimmed.startsWith("$")) return null
         val starIdx = trimmed.lastIndexOf('*')
-        if (starIdx >= 0 && !verifyChecksum(trimmed)) return null
-        val body = if (starIdx >= 0) trimmed.substring(1, starIdx) else trimmed.substring(1)
+        if (starIdx < 0 || !verifyChecksum(trimmed)) return null
+        val body = trimmed.substring(1, starIdx)
         return body.split(',')
     }
 
