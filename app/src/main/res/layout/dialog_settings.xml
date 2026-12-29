@@ -138,7 +138,7 @@
             android:layout_marginVertical="18dp"
             android:background="@color/divider" />
 
-        <!-- Sektion 2: Lantmäteriet Geotorget – Ortofoto Nedladdning (STAC, avgiftsfri) -->
+        <!-- Sektion 2: Lantmäteriet Geotorget (Ortofoto & Jonosfär Direkt) -->
         <TextView
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
@@ -152,21 +152,6 @@
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:layout_marginTop="8dp"
-            android:hint="@string/hint_geotorget_stac_url">
-
-            <com.google.android.material.textfield.TextInputEditText
-                android:id="@+id/etGeotorgetStacUrl"
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:inputType="textUri"
-                android:singleLine="true" />
-        </com.google.android.material.textfield.TextInputLayout>
-
-        <com.google.android.material.textfield.TextInputLayout
-            style="@style/Widget.Material3.TextInputLayout.OutlinedBox"
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:layout_marginTop="10dp"
             android:hint="@string/hint_geotorget_user">
 
             <com.google.android.material.textfield.TextInputEditText
@@ -197,7 +182,7 @@
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:layout_marginTop="6dp"
-            android:text="Kräver gratis beställning av 'Ortofoto Nedladdning' på Geotorget. Inloggning sker med Basic Auth (systemkonto)."
+            android:text="Används för 'Ortofoto Nedladdning' och 'Jonosfär Direkt' på Geotorget (Basic Auth / systemkonto)."
             android:textColor="@color/text_secondary"
             android:textSize="12sp" />
 

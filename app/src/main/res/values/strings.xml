@@ -41,7 +41,6 @@
     <string name="dialog_settings_title_all">Inställningar</string>
     <string name="section_ntrip">NTRIP-anslutning</string>
     <string name="section_geotorget_stac">Geotorget – Ortofoto &amp; Jonosfär Direkt</string>
-    <string name="hint_geotorget_stac_url">STAC-URL (standard: stac-bild/v1)</string>
     <string name="hint_geotorget_user">Geotorget användarnamn</string>
     <string name="hint_geotorget_pass">Geotorget lösenord</string>
 

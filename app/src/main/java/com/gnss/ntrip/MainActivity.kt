@@ -615,8 +615,7 @@ class MainActivity : AppCompatActivity() {
         val spinner = view.findViewById<Spinner>(R.id.spinnerStation)
         val tvStatus = view.findViewById<TextView>(R.id.tvStationStatus)
 
-        // Geotorget-fält (Ortofoto Nedladdning STAC i SWEREF 99 TM)
-        val etGtUrl = view.findViewById<TextInputEditText>(R.id.etGeotorgetStacUrl)
+        // Geotorget-fält (Ortofoto & Jonosfär Direkt)
         val etGtUser = view.findViewById<TextInputEditText>(R.id.etGeotorgetUsername)
         val etGtPass = view.findViewById<TextInputEditText>(R.id.etGeotorgetPassword)
 
@@ -638,7 +637,6 @@ class MainActivity : AppCompatActivity() {
         etUser.setText(current.username)
         etPass.setText(current.password)
 
-        etGtUrl.setText(currentGeotorget.stacUrl)
         etGtUser.setText(currentGeotorget.username)
         etGtPass.setText(currentGeotorget.password)
 
@@ -748,8 +746,6 @@ class MainActivity : AppCompatActivity() {
                 val pass = etPass.text?.toString().orEmpty()
                 val selectedStation = stationIds.getOrNull(spinner.selectedItemPosition).orEmpty()
 
-                val gtUrl = etGtUrl.text?.toString().orEmpty().trim()
-                    .ifBlank { GeotorgetSettings.DEFAULT_STAC_URL }
                 val gtUser = etGtUser.text?.toString().orEmpty().trim()
                 val gtPass = etGtPass.text?.toString().orEmpty()
                 val selectedOrientation = orientationModes.getOrNull(spinnerOrientation.selectedItemPosition)
@@ -775,7 +771,7 @@ class MainActivity : AppCompatActivity() {
                 )
                 settingsRepository.saveGeotorget(
                     GeotorgetSettings(
-                        stacUrl = gtUrl,
+                        stacUrl = GeotorgetSettings.DEFAULT_STAC_URL,
                         username = gtUser,
                         password = gtPass
                     )
