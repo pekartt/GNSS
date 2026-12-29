@@ -1290,62 +1290,86 @@ class MainActivity : AppCompatActivity() {
             ellipsoidalHeightM = gga.ellipsoidalHeight
         )
 
+        val model = geoidModel
         val pos = Sweref99TmConverter.toSweref99TmAndRh2000(
             input = inputGeodetic,
             isAlreadySweref99 = isAlreadySweref99,
-            geoidModel = geoidModel,
+            geoidModel = model,
             fallbackMslHeight = gga.altitudeMsl,
             hasEllipsoidalHeight = gga.hasEllipsoidalHeight
         )
 
-        val avg = positionAverager.addSample(pos)
+        val isInsideSwen17 = pos.geoidUndulation != null ||
+            (model?.getGeoidUndulation(gga.latitudeDeg, gga.longitudeDeg) != null)
+        val includeInAverage = PositionAverager.shouldIncludeInAverage(
+            geoidModelLoaded = model != null,
+            geoidLoadFailed = geoidLoadError != null,
+            isInsideSwen17 = isInsideSwen17,
+            hasSwen17Height = pos.geoidUndulation != null,
+            averagerHasSwen17Samples = positionAverager.currentHeightUsesSwen17()
+        )
+        val avg = if (includeInAverage) {
+            positionAverager.addSample(pos)
+        } else {
+            positionAverager.current()
+        }
 
         runOnUiThread {
             binding.etCurrentNorthing.setText(String.format(Locale.US, "%.3f m", pos.northing))
             binding.etCurrentEasting.setText(String.format(Locale.US, "%.3f m", pos.easting))
             binding.etCurrentHeight.setText(String.format(Locale.US, "%.3f m", pos.rh2000Height))
-            binding.etNorthing.setText(String.format(Locale.US, "%.3f m", avg.meanNorthing))
-            binding.etEasting.setText(String.format(Locale.US, "%.3f m", avg.meanEasting))
-            binding.etHeight.setText(String.format(Locale.US, "%.3f m", avg.meanHeightRh2000))
-            binding.btnSave.isEnabled = avg.sampleCount > 0
             updateDopSolutionUi()
-            updatePlotSpreadUi(avg)
             requestJonosfarUpdate(force = false)
 
-            binding.positionPlotView.addPoint(
-                northing = pos.northing,
-                easting = pos.easting,
-                currentMeanN = avg.meanNorthing,
-                currentMeanE = avg.meanEasting
-            )
+            if (includeInAverage && avg != null) {
+                binding.etNorthing.setText(String.format(Locale.US, "%.3f m", avg.meanNorthing))
+                binding.etEasting.setText(String.format(Locale.US, "%.3f m", avg.meanEasting))
+                binding.etHeight.setText(String.format(Locale.US, "%.3f m", avg.meanHeightRh2000))
+                binding.btnSave.isEnabled = avg.sampleCount > 0
+                updatePlotSpreadUi(avg)
 
-            binding.ortofotoMapView.setMeanPosition(avg.meanNorthing, avg.meanEasting)
-            updateTargetDistanceUi()
+                binding.positionPlotView.addPoint(
+                    northing = pos.northing,
+                    easting = pos.easting,
+                    currentMeanN = avg.meanNorthing,
+                    currentMeanE = avg.meanEasting
+                )
+
+                binding.ortofotoMapView.setMeanPosition(avg.meanNorthing, avg.meanEasting)
+                updateTargetDistanceUi()
+            }
 
             val datumLabel = if (isAlreadySweref99) "SWEREF 99 via NTRIP" else "WGS 84 → SWEREF 99"
+            val sampleCount = avg?.sampleCount ?: 0
+            val skippedNote = if (!includeInAverage) " • (ej med i medelvärde: saknar SWEN17)" else ""
             binding.tvGnssInfo.text = String.format(
                 Locale.US,
-                "Fix: %s (%d sat) • %s • Medelvärde: %d mätningar",
+                "Fix: %s (%d sat) • %s • Medelvärde: %d mätningar%s",
                 gga.fixQualityLabel(),
                 gga.satellites,
                 datumLabel,
-                avg.sampleCount
+                sampleCount,
+                skippedNote
             )
 
-            val geoidText = when {
+            val currentGeoidText = when {
                 pos.geoidUndulation != null ->
                     String.format(Locale.US, "Geoidmodell: SWEN17_RH2000 (N = %.3f m)", pos.geoidUndulation)
+                !gga.hasEllipsoidalHeight && isInsideSwen17 ->
+                    "Geoidmodell: GGA saknar geoidseparation – visas som MSL (ej med i medelvärde)"
                 !gga.hasEllipsoidalHeight ->
                     "Geoidmodell: GGA saknar geoidseparation – visar NMEA MSL-höjd"
-                geoidModel == null && geoidLoadError != null ->
+                model == null && geoidLoadError != null ->
                     "Geoidmodell: Laddningsfel (${geoidLoadError}) – visar NMEA MSL-höjd"
-                geoidModel == null ->
-                    "Geoidmodell: Laddar SWEN17_RH2000… (visar tillfälligt NMEA MSL-höjd)"
+                model == null ->
+                    "Geoidmodell: Laddar SWEN17_RH2000… (väntar med medelvärde)"
                 else ->
                     "Geoidmodell: Utanför SWEN17-området (visar NMEA MSL-höjd)"
             }
-            binding.tvCurrentGeoidInfo.text = geoidText
-            binding.tvGeoidInfo.text = geoidText
+            binding.tvCurrentGeoidInfo.text = currentGeoidText
+            if (includeInAverage) {
+                binding.tvGeoidInfo.text = currentGeoidText
+            }
         }
     }
 

@@ -1030,4 +1030,78 @@ class GnssGeodesyTests {
         // Ska behålla NMEA MSL-höjden (157.50 m) istället för att dra bort ~35.8 m en gång till!
         assertEquals(157.50, pos.rh2000Height, 1e-6)
     }
+
+    @Test
+    fun testPositionAveragerNeverMixesRh2000AndMsl() {
+        // 1. Medan SWEN17 laddas -> vänta (lägg inte in MSL i medelvärdet)
+        assertFalse(
+            PositionAverager.shouldIncludeInAverage(
+                geoidModelLoaded = false,
+                geoidLoadFailed = false,
+                isInsideSwen17 = false,
+                hasSwen17Height = false,
+                averagerHasSwen17Samples = null
+            )
+        )
+
+        // 2. Inom Sverige (SWEN17-området) utan SWEN17-höjd (t.ex. GGA saknar fält 11) -> hoppa över!
+        assertFalse(
+            PositionAverager.shouldIncludeInAverage(
+                geoidModelLoaded = true,
+                geoidLoadFailed = false,
+                isInsideSwen17 = true,
+                hasSwen17Height = false,
+                averagerHasSwen17Samples = null
+            )
+        )
+        assertFalse(
+            PositionAverager.shouldIncludeInAverage(
+                geoidModelLoaded = true,
+                geoidLoadFailed = false,
+                isInsideSwen17 = true,
+                hasSwen17Height = false,
+                averagerHasSwen17Samples = true
+            )
+        )
+
+        // 3. Inom Sverige med giltig SWEN17-höjd -> inkludera!
+        assertTrue(
+            PositionAverager.shouldIncludeInAverage(
+                geoidModelLoaded = true,
+                geoidLoadFailed = false,
+                isInsideSwen17 = true,
+                hasSwen17Height = true,
+                averagerHasSwen17Samples = null
+            )
+        )
+
+        // 4. Utanför Sverige: MSL tillåts om medelvärdet är tomt eller redan använder MSL,
+        //    men blandas aldrig in i ett pågående RH 2000-medelvärde.
+        assertTrue(
+            PositionAverager.shouldIncludeInAverage(
+                geoidModelLoaded = true,
+                geoidLoadFailed = false,
+                isInsideSwen17 = false,
+                hasSwen17Height = false,
+                averagerHasSwen17Samples = null
+            )
+        )
+        assertFalse(
+            PositionAverager.shouldIncludeInAverage(
+                geoidModelLoaded = true,
+                geoidLoadFailed = false,
+                isInsideSwen17 = false,
+                hasSwen17Height = false,
+                averagerHasSwen17Samples = true
+            )
+        )
+
+        // Verifiera att PositionAverager spårar och nollställer currentHeightUsesSwen17()
+        val avg = PositionAverager()
+        assertNull(avg.currentHeightUsesSwen17())
+        avg.addSample(Sweref99TmPosition(6580000.0, 674000.0, 25.0, 48.0, 23.0))
+        assertEquals(true, avg.currentHeightUsesSwen17())
+        avg.reset()
+        assertNull(avg.currentHeightUsesSwen17())
+    }
 }

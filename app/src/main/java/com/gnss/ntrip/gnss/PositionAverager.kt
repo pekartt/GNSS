@@ -39,9 +39,13 @@ class PositionAverager {
     private var m2N: Double = 0.0
     private var m2E: Double = 0.0
     private var m2H: Double = 0.0
+    private var usesSwen17Height: Boolean? = null
 
     @Synchronized
     fun addSample(position: Sweref99TmPosition): AveragedPosition {
+        if (count == 0) {
+            usesSwen17Height = position.geoidUndulation != null
+        }
         count++
         val inv = 1.0 / count
 
@@ -69,6 +73,13 @@ class PositionAverager {
         return buildSnapshotLocked()
     }
 
+    /**
+     * true om pågående medelvärde består av RH 2000 (SWEN17), false om det består av NMEA MSL,
+     * eller null om inga mätningar ännu lagts in.
+     */
+    @Synchronized
+    fun currentHeightUsesSwen17(): Boolean? = usesSwen17Height
+
     @Synchronized
     fun reset() {
         count = 0
@@ -78,6 +89,7 @@ class PositionAverager {
         m2N = 0.0
         m2E = 0.0
         m2H = 0.0
+        usesSwen17Height = null
     }
 
     private fun buildSnapshotLocked(): AveragedPosition {
@@ -93,5 +105,29 @@ class PositionAverager {
             stdDevEasting = sdE,
             stdDevHeight = sdH
         )
+    }
+
+    companion object {
+        /**
+         * Avgör om en mätning får ingå i medelvärdesbildningen utan att blanda höjdsystem
+         * (RH 2000 via SWEN17 vs. NMEA MSL-reservhöjd).
+         */
+        fun shouldIncludeInAverage(
+            geoidModelLoaded: Boolean,
+            geoidLoadFailed: Boolean,
+            isInsideSwen17: Boolean,
+            hasSwen17Height: Boolean,
+            averagerHasSwen17Samples: Boolean?
+        ): Boolean {
+            // Vänta tills SWEN17_RH2000 laddat klart vid appstart
+            if (!geoidModelLoaded && !geoidLoadFailed) return false
+            // Inom Sverige (SWEN17-området) krävs alltid riktig SWEN17-höjd i medelvärdet
+            if (isInsideSwen17 && !hasSwen17Height) return false
+            // Blanda aldrig RH 2000 (SWEN17) och NMEA MSL i samma pågående medelvärde
+            if (averagerHasSwen17Samples != null && averagerHasSwen17Samples != hasSwen17Height) {
+                return false
+            }
+            return true
+        }
     }
 }
