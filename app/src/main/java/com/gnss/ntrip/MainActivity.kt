@@ -946,20 +946,26 @@ class MainActivity : AppCompatActivity() {
         dialog.show()
     }
 
-    private fun connectToBleDevice(deviceItem: BleDeviceItem) {
-        if (ubxRawLogger.isLogging) {
-            stopUbxLogging(showToast = true)
-        }
+    private fun clearLiveGnssState() {
         ubxStreamDemuxer.clear()
         nmeaAssembler.clear()
         satelliteTracker.clear()
         latestGga = null
         latestFixQuality = null
         latestGst = null
+        val sampleCount = positionAverager.current()?.sampleCount ?: 0
         runOnUiThread {
+            binding.tvGnssInfo.text = "Fix: Väntar på GNSS-data • Medelvärde: $sampleCount mätningar"
             binding.skyplotView.clear()
             binding.etDopSolution.setText(R.string.dop_solution_placeholder)
         }
+    }
+
+    private fun connectToBleDevice(deviceItem: BleDeviceItem) {
+        if (ubxRawLogger.isLogging) {
+            stopUbxLogging(showToast = true)
+        }
+        clearLiveGnssState()
         bleGnssManager.connect(
             deviceItem = deviceItem,
             listener = object : BleGnssManager.ConnectionListener {
@@ -1020,6 +1026,7 @@ class MainActivity : AppCompatActivity() {
 
                 override fun onDisconnected(reason: String) {
                     val stoppedLog = ubxRawLogger.stop()
+                    clearLiveGnssState()
                     runOnUiThread {
                         binding.tvBleStatus.text = "Bluetooth: Ej ansluten ($reason)"
                         binding.tvBleStatus.setTextColor(getColor(R.color.status_idle))
@@ -1035,6 +1042,9 @@ class MainActivity : AppCompatActivity() {
                 }
 
                 override fun onError(message: String) {
+                    if (!bleGnssManager.isConnected) {
+                        clearLiveGnssState()
+                    }
                     runOnUiThread {
                         binding.tvBleStatus.text = "Bluetooth: Fel – $message"
                         binding.tvBleStatus.setTextColor(getColor(R.color.danger))
