@@ -247,7 +247,10 @@ object Sweref99TmConverter {
         geoidModel: Swen17GeoidModel?,
         fallbackMslHeight: Double? = null,
         epochYear: Double = currentDecimalYear(),
-        hasEllipsoidalHeight: Boolean = true
+        hasEllipsoidalHeight: Boolean = true,
+        basePcoNorthM: Double = 0.0,
+        basePcoEastM: Double = 0.0,
+        basePcoUpM: Double = 0.0
     ): Sweref99TmPosition {
         val sweref99 = if (isAlreadySweref99) {
             input
@@ -255,7 +258,11 @@ object Sweref99TmConverter {
             wgs84ToSweref99(input, epochYear)
         }
 
-        val (northing, easting) = geodeticToSweref99Tm(sweref99.latitudeDeg, sweref99.longitudeDeg)
+        val (rawNorthing, rawEasting) = geodeticToSweref99Tm(sweref99.latitudeDeg, sweref99.longitudeDeg)
+        val northing = rawNorthing + basePcoNorthM
+        val easting = rawEasting + basePcoEastM
+        val adjustedEllipsoidalHeight = sweref99.ellipsoidalHeightM + basePcoUpM
+
         val geoidN = if (hasEllipsoidalHeight) {
             geoidModel?.getGeoidUndulation(sweref99.latitudeDeg, sweref99.longitudeDeg)
         } else {
@@ -263,16 +270,16 @@ object Sweref99TmConverter {
         }
 
         val rh2000Height = when {
-            geoidN != null -> sweref99.ellipsoidalHeightM - geoidN
-            fallbackMslHeight != null -> fallbackMslHeight
-            else -> sweref99.ellipsoidalHeightM
+            geoidN != null -> adjustedEllipsoidalHeight - geoidN
+            fallbackMslHeight != null -> fallbackMslHeight + basePcoUpM
+            else -> adjustedEllipsoidalHeight
         }
 
         return Sweref99TmPosition(
             northing = northing,
             easting = easting,
             rh2000Height = rh2000Height,
-            ellipsoidalHeight = sweref99.ellipsoidalHeightM,
+            ellipsoidalHeight = adjustedEllipsoidalHeight,
             geoidUndulation = geoidN
         )
     }

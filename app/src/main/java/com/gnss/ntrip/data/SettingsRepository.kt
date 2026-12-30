@@ -24,7 +24,8 @@ data class NtripSettings(
     val port: Int = 80,
     val username: String = "",
     val password: String = "",
-    val mountpoint: String = ""
+    val mountpoint: String = "",
+    val applyBaseAntennaPco: Boolean = true
 )
 
 data class GeotorgetSettings(
@@ -50,7 +51,8 @@ class SettingsRepository(context: Context) {
             port = prefs.getInt(KEY_PORT, 80),
             username = prefs.getString(KEY_USERNAME, "").orEmpty(),
             password = prefs.getString(KEY_PASSWORD, "").orEmpty(),
-            mountpoint = prefs.getString(KEY_MOUNTPOINT, "").orEmpty()
+            mountpoint = prefs.getString(KEY_MOUNTPOINT, "").orEmpty(),
+            applyBaseAntennaPco = prefs.getBoolean(KEY_APPLY_BASE_PCO, true)
         )
     }
 
@@ -61,6 +63,7 @@ class SettingsRepository(context: Context) {
             .putString(KEY_USERNAME, settings.username.trim())
             .putString(KEY_PASSWORD, settings.password)
             .putString(KEY_MOUNTPOINT, settings.mountpoint.trim())
+            .putBoolean(KEY_APPLY_BASE_PCO, settings.applyBaseAntennaPco)
             .apply()
     }
 
@@ -133,6 +136,7 @@ class SettingsRepository(context: Context) {
         private const val KEY_USERNAME = "username"
         private const val KEY_PASSWORD = "password"
         private const val KEY_MOUNTPOINT = "mountpoint"
+        private const val KEY_APPLY_BASE_PCO = "apply_base_antenna_pco"
         private const val KEY_CACHED_MOUNTPOINTS = "cached_mountpoints"
 
         private const val KEY_GT_STAC_URL = "geotorget_stac_url"

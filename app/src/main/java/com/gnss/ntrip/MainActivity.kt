@@ -16,6 +16,7 @@ import android.view.LayoutInflater
 import android.view.View
 import android.widget.ArrayAdapter
 import android.widget.Button
+import android.widget.CheckBox
 import android.widget.ListView
 import android.widget.ProgressBar
 import android.widget.Spinner
@@ -36,6 +37,8 @@ import com.gnss.ntrip.data.SettingsRepository
 import com.gnss.ntrip.data.UbxLogStats
 import com.gnss.ntrip.data.UbxRawLogger
 import com.gnss.ntrip.databinding.ActivityMainBinding
+import com.gnss.ntrip.geodesy.AntennaPcoCatalog
+import com.gnss.ntrip.geodesy.AntennaPcoMatch
 import com.gnss.ntrip.geodesy.GeodeticCoordinate
 import com.gnss.ntrip.geodesy.Swen17GeoidModel
 import com.gnss.ntrip.geodesy.Sweref99TmConverter
@@ -52,6 +55,7 @@ import com.gnss.ntrip.gnss.NmeaLineAssembler
 import com.gnss.ntrip.gnss.NmeaParser
 import com.gnss.ntrip.gnss.PositionAverager
 import com.gnss.ntrip.gnss.Rtcm3Parser
+import com.gnss.ntrip.gnss.RtcmAntennaInfo
 import com.gnss.ntrip.gnss.UbxStreamDemuxer
 import com.gnss.ntrip.ntrip.NtripClient
 import com.gnss.ntrip.ntrip.NtripMountpoint
@@ -84,6 +88,18 @@ class MainActivity : AppCompatActivity() {
 
     @Volatile
     private var geoidLoadError: String? = null
+
+    @Volatile
+    private var antennaPcoCatalog: AntennaPcoCatalog? = null
+
+    @Volatile
+    private var applyBaseAntennaPco: Boolean = true
+
+    @Volatile
+    private var lastRtcmAntenna: RtcmAntennaInfo? = null
+
+    @Volatile
+    private var lastAntennaPcoMatch: AntennaPcoMatch? = null
 
     @Volatile
     private var latestGga: GgaData? = null
@@ -144,11 +160,13 @@ class MainActivity : AppCompatActivity() {
         setContentView(binding.root)
 
         settingsRepository = SettingsRepository(this)
+        applyBaseAntennaPco = settingsRepository.load().applyBaseAntennaPco
         applyScreenOrientation(settingsRepository.loadScreenOrientation())
         bleGnssManager = BleGnssManager(this)
         ntripClient = NtripClient(lifecycleScope)
 
         loadGeoidModelAsync()
+        loadAntennaPcoCatalogAsync()
         setupButtons()
         setupRadiusButtons()
         setupOrtofotoControls()
@@ -258,6 +276,20 @@ class MainActivity : AppCompatActivity() {
                 }
                 binding.tvCurrentGeoidInfo.text = geoidStatus
                 binding.tvGeoidInfo.text = geoidStatus
+            }
+        }
+    }
+
+    private fun loadAntennaPcoCatalogAsync() {
+        lifecycleScope.launch(Dispatchers.IO) {
+            val catalog = runCatching { AntennaPcoCatalog.loadFromAssets(applicationContext) }.getOrNull()
+            antennaPcoCatalog = catalog
+            val ant = lastRtcmAntenna
+            if (catalog != null && ant != null) {
+                lastAntennaPcoMatch = catalog.lookup(ant.antennaDescriptor)
+                withContext(Dispatchers.Main) {
+                    updateBaseAntennaUi()
+                }
             }
         }
     }
@@ -616,6 +648,7 @@ class MainActivity : AppCompatActivity() {
         val progress = view.findViewById<ProgressBar>(R.id.progressStations)
         val spinner = view.findViewById<Spinner>(R.id.spinnerStation)
         val tvStatus = view.findViewById<TextView>(R.id.tvStationStatus)
+        val cbApplyBasePco = view.findViewById<CheckBox>(R.id.cbApplyBasePco)
 
         // Geotorget-fält (Ortofoto & Jonosfär Direkt)
         val etGtUser = view.findViewById<TextInputEditText>(R.id.etGeotorgetUsername)
@@ -638,6 +671,7 @@ class MainActivity : AppCompatActivity() {
         etPort.setText(current.port.toString())
         etUser.setText(current.username)
         etPass.setText(current.password)
+        cbApplyBasePco.isChecked = current.applyBaseAntennaPco
 
         etGtUser.setText(currentGeotorget.username)
         etGtPass.setText(currentGeotorget.password)
@@ -762,15 +796,18 @@ class MainActivity : AppCompatActivity() {
                     return@setOnClickListener
                 }
 
+                val applyPco = cbApplyBasePco.isChecked
                 settingsRepository.save(
                     NtripSettings(
                         casterHost = host,
                         port = port,
                         username = user,
                         password = pass,
-                        mountpoint = selectedStation
+                        mountpoint = selectedStation,
+                        applyBaseAntennaPco = applyPco
                     )
                 )
+                applyBaseAntennaPco = applyPco
                 settingsRepository.saveGeotorget(
                     GeotorgetSettings(
                         stacUrl = GeotorgetSettings.DEFAULT_STAC_URL,
@@ -782,6 +819,7 @@ class MainActivity : AppCompatActivity() {
                 applyScreenOrientation(selectedOrientation)
 
                 fetchJob?.cancel()
+                updateBaseAntennaUi()
                 updateOrtofotoIdleMessage()
                 updateJonosfarIdleUi()
                 if (latestGga != null && gtUser.isNotBlank() && gtPass.isNotBlank()) {
@@ -1085,10 +1123,14 @@ class MainActivity : AppCompatActivity() {
         totalRtcmBytes = 0L
         totalRtcmFrames = 0L
         lastRtcmStationId = null
+        lastRtcmAntenna = null
+        lastAntennaPcoMatch = null
+        applyBaseAntennaPco = settings.applyBaseAntennaPco
         rtcm3Parser.reset()
 
         binding.tvNtripStatus.text = "NTRIP: Ansluter till ${settings.casterHost}/${settings.mountpoint}…"
         binding.tvNtripStatus.setTextColor(getColor(R.color.status_warn))
+        binding.tvBaseAntennaInfo.visibility = View.GONE
 
         ntripClient.connect(
             settings = settings,
@@ -1100,6 +1142,7 @@ class MainActivity : AppCompatActivity() {
                         binding.btnNtrip.text = getString(R.string.btn_ntrip_disconnect)
                         binding.tvNtripStatus.text = "NTRIP: Ansluten till $mountpoint ($protocolInfo)"
                         binding.tvNtripStatus.setTextColor(getColor(R.color.status_ok))
+                        updateBaseAntennaUi()
                     }
                 }
 
@@ -1113,6 +1156,15 @@ class MainActivity : AppCompatActivity() {
                         totalRtcmFrames += messages.size
                         messages.firstOrNull { it.stationInfo != null }?.stationInfo?.let { info ->
                             lastRtcmStationId = info.stationId
+                        }
+                        messages.lastOrNull { it.antennaInfo != null }?.antennaInfo?.let { ant ->
+                            val prev = lastRtcmAntenna
+                            val changed = prev == null || prev.antennaDescriptor != ant.antennaDescriptor
+                            lastRtcmAntenna = ant
+                            if (changed || lastAntennaPcoMatch == null) {
+                                lastAntennaPcoMatch = antennaPcoCatalog?.lookup(ant.antennaDescriptor)
+                                runOnUiThread { updateBaseAntennaUi() }
+                            }
                         }
                     }
 
@@ -1154,11 +1206,63 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun updateNtripDisconnectedUi(statusText: String, isError: Boolean = false) {
+        lastRtcmAntenna = null
+        lastAntennaPcoMatch = null
         binding.btnNtrip.text = getString(R.string.btn_ntrip)
         binding.tvNtripStatus.text = statusText
         binding.tvNtripStatus.setTextColor(
             getColor(if (isError) R.color.danger else R.color.status_idle)
         )
+        binding.tvBaseAntennaInfo.visibility = View.GONE
+    }
+
+    private fun updateBaseAntennaUi() {
+        if (!ntripClient.isConnected) {
+            binding.tvBaseAntennaInfo.visibility = View.GONE
+            return
+        }
+
+        binding.tvBaseAntennaInfo.visibility = View.VISIBLE
+        val ant = lastRtcmAntenna
+        if (ant == null) {
+            binding.tvBaseAntennaInfo.text = "Basantenn: Väntar på RTCM 1007/1008/1033…"
+            binding.tvBaseAntennaInfo.setTextColor(getColor(R.color.status_idle))
+            return
+        }
+
+        val match = lastAntennaPcoMatch
+        when {
+            match != null && match.entry.isZeroAntenna -> {
+                binding.tvBaseAntennaInfo.text =
+                    "Basantenn: ${match.requestedDescriptor} • PCO 0,0 cm"
+                binding.tvBaseAntennaInfo.setTextColor(getColor(R.color.text_secondary))
+            }
+            match != null && applyBaseAntennaPco -> {
+                val fallbackNote = if (match.usedNoneRadomeFallback) ", NONE" else ""
+                binding.tvBaseAntennaInfo.text =
+                    "Basantenn: ${match.requestedDescriptor} • PCO ${formatSignedCm(match.entry.upMeters)} (aktiv$fallbackNote)"
+                binding.tvBaseAntennaInfo.setTextColor(getColor(R.color.status_ok))
+            }
+            match != null -> {
+                binding.tvBaseAntennaInfo.text =
+                    "Basantenn: ${match.requestedDescriptor} • PCO ${formatSignedCm(match.entry.upMeters)} (avstängd)"
+                binding.tvBaseAntennaInfo.setTextColor(getColor(R.color.status_warn))
+            }
+            antennaPcoCatalog == null -> {
+                binding.tvBaseAntennaInfo.text =
+                    "Basantenn: ${ant.antennaDescriptor} • Laddar EPN20/IGS20-tabell…"
+                binding.tvBaseAntennaInfo.setTextColor(getColor(R.color.status_idle))
+            }
+            else -> {
+                binding.tvBaseAntennaInfo.text =
+                    "Basantenn: ${ant.antennaDescriptor} • Okänd i EPN20/IGS20 (ingen PCO)"
+                binding.tvBaseAntennaInfo.setTextColor(getColor(R.color.status_warn))
+            }
+        }
+    }
+
+    private fun formatSignedCm(meters: Double): String {
+        return String.format(Locale.US, "%+.1f cm", meters * 100.0).replace('.', ',')
     }
 
     // -------------------------------------------------------------------------
@@ -1284,6 +1388,11 @@ class MainActivity : AppCompatActivity() {
         // När mottagaren har RTK/DGNSS-fix mot t.ex. SWEPOS ligger positionen redan i SWEREF 99.
         // Annars (fristående WGS 84) transformeras koordinaten först från WGS 84 till SWEREF 99.
         val isAlreadySweref99 = gga.isDifferentiallyCorrected && ntripClient.isConnected
+        val activePco = if (isAlreadySweref99 && applyBaseAntennaPco) {
+            lastAntennaPcoMatch?.entry
+        } else {
+            null
+        }
         val inputGeodetic = GeodeticCoordinate(
             latitudeDeg = gga.latitudeDeg,
             longitudeDeg = gga.longitudeDeg,
@@ -1296,7 +1405,10 @@ class MainActivity : AppCompatActivity() {
             isAlreadySweref99 = isAlreadySweref99,
             geoidModel = model,
             fallbackMslHeight = gga.altitudeMsl,
-            hasEllipsoidalHeight = gga.hasEllipsoidalHeight
+            hasEllipsoidalHeight = gga.hasEllipsoidalHeight,
+            basePcoNorthM = activePco?.northMeters ?: 0.0,
+            basePcoEastM = activePco?.eastMeters ?: 0.0,
+            basePcoUpM = activePco?.upMeters ?: 0.0
         )
 
         val isInsideSwen17 = pos.geoidUndulation != null ||

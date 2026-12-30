@@ -15,18 +15,30 @@ data class RtcmStationInfo(
 )
 
 /**
+ * Information om basstationens antenn (och ev. mottagare) extraherad ur RTCM 3 meddelande 1007, 1008 eller 1033.
+ */
+data class RtcmAntennaInfo(
+    val stationId: Int,
+    val antennaDescriptor: String,
+    val setupId: Int,
+    val antennaSerialNumber: String? = null,
+    val receiverTypeDescriptor: String? = null
+)
+
+/**
  * Avkodat RTCM 3-paket med verifierad CRC-24Q.
  */
 data class Rtcm3Message(
     val messageType: Int,
     val payloadLength: Int,
-    val stationInfo: RtcmStationInfo? = null
+    val stationInfo: RtcmStationInfo? = null,
+    val antennaInfo: RtcmAntennaInfo? = null
 )
 
 /**
  * Strömmande avkodare för RTCM 3.x-korrektionsdata från NTRIP-castern.
- * Verifierar synkbyte (0xD3), längd och CRC-24Q samt avkodar bl.a. meddelandetyp
- * och referensstationens ECEF-koordinater (1005 / 1006).
+ * Verifierar synkbyte (0xD3), längd och CRC-24Q samt avkodar bl.a. meddelandetyp,
+ * referensstationens ECEF-koordinater (1005 / 1006) och antennmodell (1007 / 1008 / 1033).
  */
 class Rtcm3Parser {
 
@@ -82,7 +94,13 @@ class Rtcm3Parser {
                     1006 -> parseStationArp(frame, hasAntennaHeight = true)
                     else -> null
                 }
-                decoded.add(Rtcm3Message(msgType, payloadLen, stationInfo))
+                val antennaInfo = when (msgType) {
+                    1007 -> parseAntennaDescriptor(frame, payloadLen, hasSerial = false, hasReceiver = false)
+                    1008 -> parseAntennaDescriptor(frame, payloadLen, hasSerial = true, hasReceiver = false)
+                    1033 -> parseAntennaDescriptor(frame, payloadLen, hasSerial = true, hasReceiver = true)
+                    else -> null
+                }
+                decoded.add(Rtcm3Message(msgType, payloadLen, stationInfo, antennaInfo))
                 pos += totalFrameLen
             } else {
                 // Falsk synkbyte, gå fram en byte
@@ -146,6 +164,58 @@ class Rtcm3Parser {
         )
         val geodetic = Sweref99TmConverter.ecefToGeodetic(ecef)
         return RtcmStationInfo(stationId, ecef, geodetic, antennaHeight)
+    }
+
+    /**
+     * Avkodar RTCM 3 meddelande 1007 (antennbeskrivning), 1008 (+ serienummer) och 1033 (+ mottagartyp).
+     * Efter 12-bitars meddelandenummer + 12-bitars stations-ID (3 bytes) är alla fält byte-justerade.
+     */
+    private fun parseAntennaDescriptor(
+        frame: ByteArray,
+        payloadLen: Int,
+        hasSerial: Boolean,
+        hasReceiver: Boolean
+    ): RtcmAntennaInfo? {
+        val payloadEnd = 3 + payloadLen
+        if (payloadLen < 5 || payloadEnd > frame.size - 3) return null
+
+        val stationId = readUnsignedBits(frame, 36, 12).toInt()
+        var idx = 6 // 3 bytes RTCM-header + 3 bytes (msgType 12b + stationId 12b)
+
+        val descLen = frame[idx].toInt() and 0xFF
+        idx++
+        if (descLen > 31 || idx + descLen + 1 > payloadEnd) return null
+        val descriptor = String(frame, idx, descLen, Charsets.US_ASCII).trim()
+        idx += descLen
+
+        val setupId = frame[idx].toInt() and 0xFF
+        idx++
+
+        var serial: String? = null
+        if (hasSerial && idx < payloadEnd) {
+            val serialLen = frame[idx].toInt() and 0xFF
+            idx++
+            if (serialLen > 31 || idx + serialLen > payloadEnd) return null
+            serial = String(frame, idx, serialLen, Charsets.US_ASCII).trim().ifEmpty { null }
+            idx += serialLen
+        }
+
+        var receiver: String? = null
+        if (hasReceiver && idx < payloadEnd) {
+            val rcvLen = frame[idx].toInt() and 0xFF
+            idx++
+            if (rcvLen > 31 || idx + rcvLen > payloadEnd) return null
+            receiver = String(frame, idx, rcvLen, Charsets.US_ASCII).trim().ifEmpty { null }
+        }
+
+        if (descriptor.isEmpty()) return null
+        return RtcmAntennaInfo(
+            stationId = stationId,
+            antennaDescriptor = descriptor,
+            setupId = setupId,
+            antennaSerialNumber = serial,
+            receiverTypeDescriptor = receiver
+        )
     }
 
     companion object {

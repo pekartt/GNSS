@@ -1104,4 +1104,103 @@ class GnssGeodesyTests {
         avg.reset()
         assertNull(avg.currentHeightUsesSwen17())
     }
+
+    @Test
+    fun testRtcmAntennaDescriptorAndBasePcoCatalog() {
+        // 1. Ladda officiella EPN20/IGS20-tabellen ur assets
+        val pcoFile = File("src/main/assets/${com.gnss.ntrip.geodesy.AntennaPcoCatalog.ASSET_FILE_NAME}")
+        assertTrue("ANTEX PCO-tabellen saknas: ${pcoFile.absolutePath}", pcoFile.exists())
+        val catalog = FileInputStream(pcoFile).use {
+            com.gnss.ntrip.geodesy.AntennaPcoCatalog.loadFromStream(it)
+        }
+        assertTrue("Förväntade >400 kalibrerade antenner", catalog.size > 400)
+
+        // Exakt träff (LEIAR25.R3 LEIT: L1=160.96, L2=157.79 -> medel ~159.38 mm)
+        val leiar = catalog.lookup("LEIAR25.R3      LEIT")
+        assertNotNull(leiar)
+        assertFalse(leiar!!.usedNoneRadomeFallback)
+        assertEquals(0.159375, leiar.entry.upMeters, 0.0005)
+
+        // SWEPOS/EUREF chokering med OSOD-radom -> faller tillbaka till NONE per IGS/EPN-regel
+        val javOsod = catalog.lookup("JAVRINGANT_DM   OSOD")
+        assertNotNull(javOsod)
+        assertTrue(javOsod!!.usedNoneRadomeFallback)
+        assertEquals("JAVRINGANT_DM NONE", javOsod.matchedKey)
+        assertEquals(0.10396, javOsod.entry.upMeters, 0.0005)
+
+        val aoadOsod = catalog.lookup("AOAD/M_T        OSOD")
+        assertNotNull(aoadOsod)
+        assertTrue(aoadOsod!!.usedNoneRadomeFallback)
+        assertEquals("AOAD/M_T NONE", aoadOsod.matchedKey)
+        assertEquals(0.10610, aoadOsod.entry.upMeters, 0.0005)
+
+        // Swepos nätverks-RTK nollantenn -> 0 mm
+        val nullAnt = catalog.lookup("ADVNULLANTENNA  NONE")
+        assertNotNull(nullAnt)
+        assertTrue(nullAnt!!.entry.isZeroAntenna)
+        assertEquals(0.0, nullAnt.entry.upMeters, 1e-6)
+
+        // 2. Testa avkodning av RTCM 3 meddelande 1033 (antenn + serienummer + mottagare)
+        val antDesc = "JAVRINGANT_DM   OSOD".toByteArray(Charsets.US_ASCII)
+        val antSer = "00123".toByteArray(Charsets.US_ASCII)
+        val rcvType = "SEPT POLARX5".toByteArray(Charsets.US_ASCII)
+        val msgType = 1033
+        val stationId = 42
+        val payload = byteArrayOf(
+            ((msgType ushr 4) and 0xFF).toByte(),
+            (((msgType and 0x0F) shl 4) or ((stationId ushr 8) and 0x0F)).toByte(),
+            (stationId and 0xFF).toByte(),
+            antDesc.size.toByte()
+        ) + antDesc + byteArrayOf(
+            0x00, // setupId
+            antSer.size.toByte()
+        ) + antSer + byteArrayOf(
+            rcvType.size.toByte()
+        ) + rcvType + byteArrayOf(0x00, 0x00) // fwLen=0, rcvSerLen=0
+
+        val header = byteArrayOf(
+            0xD3.toByte(),
+            ((payload.size ushr 8) and 0x03).toByte(),
+            (payload.size and 0xFF).toByte()
+        )
+        val withoutCrc = header + payload
+        val crc = Rtcm3Parser.crc24q(withoutCrc, 0, withoutCrc.size)
+        val frame = withoutCrc + byteArrayOf(
+            ((crc ushr 16) and 0xFF).toByte(),
+            ((crc ushr 8) and 0xFF).toByte(),
+            (crc and 0xFF).toByte()
+        )
+
+        val parser = Rtcm3Parser()
+        val msgs = parser.feed(frame)
+        assertEquals(1, msgs.size)
+        assertEquals(1033, msgs[0].messageType)
+        val info = msgs[0].antennaInfo
+        assertNotNull(info)
+        assertEquals(42, info!!.stationId)
+        assertEquals("JAVRINGANT_DM   OSOD", info.antennaDescriptor)
+        assertEquals("00123", info.antennaSerialNumber)
+        assertEquals("SEPT POLARX5", info.receiverTypeDescriptor)
+
+        // 3. Verifiera att positiv basantenn-PCO höjer RH 2000-höjden med exakt +PCO_Up
+        val geoidFile = File("src/main/assets/${Swen17GeoidModel.ASSET_FILE_NAME}")
+        val geoid = FileInputStream(geoidFile).use { Swen17GeoidModel.loadFromStream(it) }
+        val baseCoord = GeodeticCoordinate(57.7089, 11.9746, 187.3765)
+        val rawPos = Sweref99TmConverter.toSweref99TmAndRh2000(
+            input = baseCoord,
+            isAlreadySweref99 = true,
+            geoidModel = geoid
+        )
+        val pcoPos = Sweref99TmConverter.toSweref99TmAndRh2000(
+            input = baseCoord,
+            isAlreadySweref99 = true,
+            geoidModel = geoid,
+            basePcoNorthM = javOsod.entry.northMeters,
+            basePcoEastM = javOsod.entry.eastMeters,
+            basePcoUpM = javOsod.entry.upMeters
+        )
+        assertEquals(javOsod.entry.upMeters, pcoPos.rh2000Height - rawPos.rh2000Height, 1e-6)
+        assertEquals(javOsod.entry.northMeters, pcoPos.northing - rawPos.northing, 1e-6)
+        assertEquals(javOsod.entry.eastMeters, pcoPos.easting - rawPos.easting, 1e-6)
+    }
 }
