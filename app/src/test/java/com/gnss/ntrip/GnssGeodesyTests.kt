@@ -1203,4 +1203,48 @@ class GnssGeodesyTests {
         assertEquals(javOsod.entry.northMeters, pcoPos.northing - rawPos.northing, 1e-6)
         assertEquals(javOsod.entry.eastMeters, pcoPos.easting - rawPos.easting, 1e-6)
     }
+
+    @Test
+    fun testRoverAntennaPhaseHeightParsingAndCorrection() {
+        // 1. Tolkning av inmatad fashöjd i meter (punkt, kommatecken, tom, ogiltig, negativ)
+        assertEquals(0.0, com.gnss.ntrip.data.SettingsRepository.parseAntennaHeightMeters("")!!, 1e-9)
+        assertEquals(0.0, com.gnss.ntrip.data.SettingsRepository.parseAntennaHeightMeters("   ")!!, 1e-9)
+        assertEquals(0.084, com.gnss.ntrip.data.SettingsRepository.parseAntennaHeightMeters("0,084")!!, 1e-9)
+        assertEquals(2.064, com.gnss.ntrip.data.SettingsRepository.parseAntennaHeightMeters("2.064")!!, 1e-9)
+        assertEquals(1.5, com.gnss.ntrip.data.SettingsRepository.parseAntennaHeightMeters("1,5 m")!!, 1e-9)
+        assertNull(com.gnss.ntrip.data.SettingsRepository.parseAntennaHeightMeters("-0.1"))
+        assertNull(com.gnss.ntrip.data.SettingsRepository.parseAntennaHeightMeters("abc"))
+
+        // 2. Höjdkorrigering: basantennens PCO (+0.106 m) och egen fashöjd (-0.084 m)
+        val geoidFile = File("src/main/assets/${Swen17GeoidModel.ASSET_FILE_NAME}")
+        val geoid = FileInputStream(geoidFile).use { Swen17GeoidModel.loadFromStream(it) }
+        val coord = GeodeticCoordinate(57.7089, 11.9746, 187.3765)
+
+        val rawPos = Sweref99TmConverter.toSweref99TmAndRh2000(
+            input = coord,
+            isAlreadySweref99 = true,
+            geoidModel = geoid
+        )
+        val correctedPos = Sweref99TmConverter.toSweref99TmAndRh2000(
+            input = coord,
+            isAlreadySweref99 = true,
+            geoidModel = geoid,
+            basePcoUpM = 0.106,
+            roverAntennaHeightM = 0.084
+        )
+        assertEquals(0.022, correctedPos.rh2000Height - rawPos.rh2000Height, 1e-6)
+        assertEquals(0.022, correctedPos.ellipsoidalHeight - rawPos.ellipsoidalHeight, 1e-6)
+        assertEquals(rawPos.northing, correctedPos.northing, 1e-9)
+        assertEquals(rawPos.easting, correctedPos.easting, 1e-9)
+
+        // 3. Även utan SWEN17 (MSL-fallback) dras egen fashöjd bort
+        val mslPos = Sweref99TmConverter.toSweref99TmAndRh2000(
+            input = coord,
+            isAlreadySweref99 = true,
+            geoidModel = null,
+            fallbackMslHeight = 151.719,
+            roverAntennaHeightM = 0.084
+        )
+        assertEquals(151.635, mslPos.rh2000Height, 1e-6)
+    }
 }

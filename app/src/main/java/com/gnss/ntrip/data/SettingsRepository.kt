@@ -118,6 +118,23 @@ class SettingsRepository(context: Context) {
             .apply()
     }
 
+    fun loadRoverAntennaHeightRaw(): String {
+        return prefs.getString(KEY_ROVER_ANTENNA_HEIGHT_M, "").orEmpty()
+    }
+
+    fun loadRoverAntennaHeightMeters(): Double {
+        return parseAntennaHeightMeters(loadRoverAntennaHeightRaw()) ?: 0.0
+    }
+
+    fun saveRoverAntennaHeight(rawInput: String) {
+        val trimmed = rawInput.trim()
+        val parsed = parseAntennaHeightMeters(trimmed)
+        val toStore = if (trimmed.isEmpty() || parsed == null || parsed == 0.0) "" else trimmed
+        prefs.edit()
+            .putString(KEY_ROVER_ANTENNA_HEIGHT_M, toStore)
+            .apply()
+    }
+
     fun saveCachedMountpoints(mountpoints: List<String>) {
         prefs.edit()
             .putString(KEY_CACHED_MOUNTPOINTS, mountpoints.joinToString("\n"))
@@ -137,6 +154,7 @@ class SettingsRepository(context: Context) {
         private const val KEY_PASSWORD = "password"
         private const val KEY_MOUNTPOINT = "mountpoint"
         private const val KEY_APPLY_BASE_PCO = "apply_base_antenna_pco"
+        private const val KEY_ROVER_ANTENNA_HEIGHT_M = "rover_antenna_height_m"
         private const val KEY_CACHED_MOUNTPOINTS = "cached_mountpoints"
 
         private const val KEY_GT_STAC_URL = "geotorget_stac_url"
@@ -148,5 +166,22 @@ class SettingsRepository(context: Context) {
         private const val KEY_TARGET_NORTHING = "target_northing"
         private const val KEY_TARGET_EASTING = "target_easting"
         private const val KEY_TARGET_HEIGHT = "target_height"
+
+        /**
+         * Tolkar antennens fashöjd i meter (accepterar både punkt och kommatecken).
+         * Tom sträng ger 0.0 (ingen korrigering). Negativa eller ogiltiga värden ger null.
+         */
+        fun parseAntennaHeightMeters(raw: String): Double? {
+            val trimmed = raw.trim()
+            if (trimmed.isEmpty()) return 0.0
+            val normalized = trimmed
+                .removeSuffix("m")
+                .removeSuffix("M")
+                .trim()
+                .replace(',', '.')
+            val value = normalized.toDoubleOrNull() ?: return null
+            if (!value.isFinite() || value < 0.0) return null
+            return value
+        }
     }
 }

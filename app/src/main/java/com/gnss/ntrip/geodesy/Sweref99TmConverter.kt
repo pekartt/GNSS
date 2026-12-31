@@ -250,7 +250,8 @@ object Sweref99TmConverter {
         hasEllipsoidalHeight: Boolean = true,
         basePcoNorthM: Double = 0.0,
         basePcoEastM: Double = 0.0,
-        basePcoUpM: Double = 0.0
+        basePcoUpM: Double = 0.0,
+        roverAntennaHeightM: Double = 0.0
     ): Sweref99TmPosition {
         val sweref99 = if (isAlreadySweref99) {
             input
@@ -261,7 +262,8 @@ object Sweref99TmConverter {
         val (rawNorthing, rawEasting) = geodeticToSweref99Tm(sweref99.latitudeDeg, sweref99.longitudeDeg)
         val northing = rawNorthing + basePcoNorthM
         val easting = rawEasting + basePcoEastM
-        val adjustedEllipsoidalHeight = sweref99.ellipsoidalHeightM + basePcoUpM
+        val netHeightAdjustment = basePcoUpM - roverAntennaHeightM
+        val adjustedEllipsoidalHeight = sweref99.ellipsoidalHeightM + netHeightAdjustment
 
         val geoidN = if (hasEllipsoidalHeight) {
             geoidModel?.getGeoidUndulation(sweref99.latitudeDeg, sweref99.longitudeDeg)
@@ -271,7 +273,7 @@ object Sweref99TmConverter {
 
         val rh2000Height = when {
             geoidN != null -> adjustedEllipsoidalHeight - geoidN
-            fallbackMslHeight != null -> fallbackMslHeight + basePcoUpM
+            fallbackMslHeight != null -> fallbackMslHeight + netHeightAdjustment
             else -> adjustedEllipsoidalHeight
         }
 

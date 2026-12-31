@@ -96,6 +96,9 @@ class MainActivity : AppCompatActivity() {
     private var applyBaseAntennaPco: Boolean = true
 
     @Volatile
+    private var roverAntennaHeightM: Double = 0.0
+
+    @Volatile
     private var lastRtcmAntenna: RtcmAntennaInfo? = null
 
     @Volatile
@@ -161,6 +164,7 @@ class MainActivity : AppCompatActivity() {
 
         settingsRepository = SettingsRepository(this)
         applyBaseAntennaPco = settingsRepository.load().applyBaseAntennaPco
+        roverAntennaHeightM = settingsRepository.loadRoverAntennaHeightMeters()
         applyScreenOrientation(settingsRepository.loadScreenOrientation())
         bleGnssManager = BleGnssManager(this)
         ntripClient = NtripClient(lifecycleScope)
@@ -264,18 +268,33 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    private fun roverHeightSuffix(heightM: Double): String {
+        if (heightM <= 0.0) return ""
+        return String.format(Locale.US, " • Fashöjd: −%.3f m", heightM).replace('.', ',')
+    }
+
+    private fun updateIdleGeoidStatusUi() {
+        val baseStatus = when {
+            geoidModel != null -> "Geoidmodell: SWEN17_RH2000 laddad (54°–70°N, 10°–25°E)"
+            geoidLoadError != null -> "Geoidmodell: Laddningsfel (${geoidLoadError})"
+            else -> "Geoidmodell: Laddar SWEN17_RH2000…"
+        }
+        val text = baseStatus + roverHeightSuffix(roverAntennaHeightM)
+        if (latestGga == null) {
+            binding.tvCurrentGeoidInfo.text = text
+        }
+        if (positionAverager.current() == null) {
+            binding.tvGeoidInfo.text = text
+        }
+    }
+
     private fun loadGeoidModelAsync() {
         lifecycleScope.launch(Dispatchers.IO) {
             val result = runCatching { Swen17GeoidModel.loadFromAssets(applicationContext) }
             geoidModel = result.getOrNull()
             geoidLoadError = result.exceptionOrNull()?.let { it.message ?: it.javaClass.simpleName }
             withContext(Dispatchers.Main) {
-                val geoidStatus = when {
-                    geoidModel != null -> "Geoidmodell: SWEN17_RH2000 laddad (54°–70°N, 10°–25°E)"
-                    else -> "Geoidmodell: Laddningsfel (${geoidLoadError ?: "okänt fel"})"
-                }
-                binding.tvCurrentGeoidInfo.text = geoidStatus
-                binding.tvGeoidInfo.text = geoidStatus
+                updateIdleGeoidStatusUi()
             }
         }
     }
@@ -312,7 +331,7 @@ class MainActivity : AppCompatActivity() {
         }
 
         binding.btnReset.setOnClickListener {
-            resetAverages()
+            confirmResetAverages()
         }
 
         binding.btnSave.isEnabled = false
@@ -650,6 +669,9 @@ class MainActivity : AppCompatActivity() {
         val tvStatus = view.findViewById<TextView>(R.id.tvStationStatus)
         val cbApplyBasePco = view.findViewById<CheckBox>(R.id.cbApplyBasePco)
 
+        // Egen antenn (fashöjd)
+        val etRoverAntennaHeight = view.findViewById<TextInputEditText>(R.id.etRoverAntennaHeight)
+
         // Geotorget-fält (Ortofoto & Jonosfär Direkt)
         val etGtUser = view.findViewById<TextInputEditText>(R.id.etGeotorgetUsername)
         val etGtPass = view.findViewById<TextInputEditText>(R.id.etGeotorgetPassword)
@@ -672,6 +694,7 @@ class MainActivity : AppCompatActivity() {
         etUser.setText(current.username)
         etPass.setText(current.password)
         cbApplyBasePco.isChecked = current.applyBaseAntennaPco
+        etRoverAntennaHeight.setText(settingsRepository.loadRoverAntennaHeightRaw())
 
         etGtUser.setText(currentGeotorget.username)
         etGtPass.setText(currentGeotorget.password)
@@ -781,6 +804,8 @@ class MainActivity : AppCompatActivity() {
                 val user = etUser.text?.toString().orEmpty().trim()
                 val pass = etPass.text?.toString().orEmpty()
                 val selectedStation = stationIds.getOrNull(spinner.selectedItemPosition).orEmpty()
+                val roverHeightRaw = etRoverAntennaHeight.text?.toString().orEmpty().trim()
+                val parsedRoverHeight = SettingsRepository.parseAntennaHeightMeters(roverHeightRaw)
 
                 val gtUser = etGtUser.text?.toString().orEmpty().trim()
                 val gtPass = etGtPass.text?.toString().orEmpty()
@@ -793,6 +818,10 @@ class MainActivity : AppCompatActivity() {
                 }
                 if (port == null || port !in 1..65535) {
                     etPort.error = "Ange giltig port (1–65535)"
+                    return@setOnClickListener
+                }
+                if (parsedRoverHeight == null) {
+                    etRoverAntennaHeight.error = "Ange giltig höjd i meter (≥ 0) eller lämna tomt"
                     return@setOnClickListener
                 }
 
@@ -808,6 +837,8 @@ class MainActivity : AppCompatActivity() {
                     )
                 )
                 applyBaseAntennaPco = applyPco
+                settingsRepository.saveRoverAntennaHeight(roverHeightRaw)
+                roverAntennaHeightM = parsedRoverHeight
                 settingsRepository.saveGeotorget(
                     GeotorgetSettings(
                         stacUrl = GeotorgetSettings.DEFAULT_STAC_URL,
@@ -820,6 +851,7 @@ class MainActivity : AppCompatActivity() {
 
                 fetchJob?.cancel()
                 updateBaseAntennaUi()
+                updateIdleGeoidStatusUi()
                 updateOrtofotoIdleMessage()
                 updateJonosfarIdleUi()
                 if (latestGga != null && gtUser.isNotBlank() && gtPass.isNotBlank()) {
@@ -1400,6 +1432,7 @@ class MainActivity : AppCompatActivity() {
         )
 
         val model = geoidModel
+        val currentRoverHeightM = roverAntennaHeightM
         val pos = Sweref99TmConverter.toSweref99TmAndRh2000(
             input = inputGeodetic,
             isAlreadySweref99 = isAlreadySweref99,
@@ -1408,7 +1441,8 @@ class MainActivity : AppCompatActivity() {
             hasEllipsoidalHeight = gga.hasEllipsoidalHeight,
             basePcoNorthM = activePco?.northMeters ?: 0.0,
             basePcoEastM = activePco?.eastMeters ?: 0.0,
-            basePcoUpM = activePco?.upMeters ?: 0.0
+            basePcoUpM = activePco?.upMeters ?: 0.0,
+            roverAntennaHeightM = currentRoverHeightM
         )
 
         val isInsideSwen17 = pos.geoidUndulation != null ||
@@ -1477,7 +1511,7 @@ class MainActivity : AppCompatActivity() {
                     "Geoidmodell: Laddar SWEN17_RH2000… (väntar med medelvärde)"
                 else ->
                     "Geoidmodell: Utanför SWEN17-området (visar NMEA MSL-höjd)"
-            }
+            } + roverHeightSuffix(currentRoverHeightM)
             binding.tvCurrentGeoidInfo.text = currentGeoidText
             if (includeInAverage) {
                 binding.tvGeoidInfo.text = currentGeoidText
@@ -1535,6 +1569,23 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    private fun confirmResetAverages() {
+        val count = positionAverager.current()?.sampleCount ?: 0
+        val message = if (count > 0) {
+            "Är du säker på att du vill nollställa medelvärdet ($count mätningar) och alla plottade punkter?"
+        } else {
+            "Är du säker på att du vill nollställa medelvärdesbildningen?"
+        }
+        MaterialAlertDialogBuilder(this)
+            .setTitle(R.string.dialog_reset_title)
+            .setMessage(message)
+            .setPositiveButton(R.string.btn_reset) { _, _ ->
+                resetAverages()
+            }
+            .setNegativeButton(R.string.btn_cancel, null)
+            .show()
+    }
+
     private fun resetAverages() {
         positionAverager.reset()
         binding.btnSave.isEnabled = false
@@ -1545,15 +1596,37 @@ class MainActivity : AppCompatActivity() {
         binding.etHeight.setText(R.string.coord_placeholder)
         updatePlotSpreadUi(null)
         updateTargetDistanceUi()
+        updateIdleGeoidStatusUi()
 
         val fixInfo = latestGga?.let { "${it.fixQualityLabel()} (${it.satellites} sat)" } ?: "Väntar på GNSS-data"
         binding.tvGnssInfo.text = "Fix: $fixInfo • Medelvärde: 0 mätningar (nollställt)"
         Toast.makeText(this, "Medelvärden och plottade punkter nollställda", Toast.LENGTH_SHORT).show()
     }
 
+    private fun confirmStopUbxLogging() {
+        val stats = ubxRawLogger.currentStats()
+        val elapsedSec = ((System.currentTimeMillis() - stats.startedAtMs).coerceAtLeast(0L)) / 1000L
+        val dur = formatElapsedDuration(elapsedSec)
+        val sizeText = UbxRawLogger.formatByteCount(stats.totalBytes)
+        MaterialAlertDialogBuilder(this)
+            .setTitle(R.string.dialog_stop_ubx_title)
+            .setMessage(
+                "Är du säker på att du vill stoppa pågående UBX-loggning?\n\n" +
+                    "Fil: ${stats.fileName}\n" +
+                    "Tid: $dur • ${stats.totalFrames} paket ($sizeText)"
+            )
+            .setPositiveButton(R.string.btn_stop) { _, _ ->
+                if (ubxRawLogger.isLogging) {
+                    stopUbxLogging(showToast = true)
+                }
+            }
+            .setNegativeButton(R.string.btn_cancel, null)
+            .show()
+    }
+
     private fun toggleUbxLogging() {
         if (ubxRawLogger.isLogging) {
-            stopUbxLogging(showToast = true)
+            confirmStopUbxLogging()
             return
         }
 

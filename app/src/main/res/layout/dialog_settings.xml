@@ -155,7 +155,47 @@
             android:layout_marginVertical="18dp"
             android:background="@color/divider" />
 
-        <!-- Sektion 2: Lantmäteriet Geotorget (Ortofoto & Jonosfär Direkt) -->
+        <!-- Sektion 2: Egen antenn (höjdkorrigering) -->
+        <TextView
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:text="@string/section_rover_antenna"
+            android:textColor="@color/primary"
+            android:textSize="15sp"
+            android:textStyle="bold" />
+
+        <com.google.android.material.textfield.TextInputLayout
+            style="@style/Widget.Material3.TextInputLayout.OutlinedBox"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="8dp"
+            android:hint="@string/hint_rover_antenna_height">
+
+            <com.google.android.material.textfield.TextInputEditText
+                android:id="@+id/etRoverAntennaHeight"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:digits="0123456789.,"
+                android:inputType="numberDecimal"
+                android:singleLine="true" />
+        </com.google.android.material.textfield.TextInputLayout>
+
+        <TextView
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="6dp"
+            android:text="@string/hint_rover_antenna_height_desc"
+            android:textColor="@color/text_secondary"
+            android:textSize="12sp" />
+
+        <!-- Avdelare -->
+        <View
+            android:layout_width="match_parent"
+            android:layout_height="1dp"
+            android:layout_marginVertical="18dp"
+            android:background="@color/divider" />
+
+        <!-- Sektion 3: Lantmäteriet Geotorget (Ortofoto & Jonosfär Direkt) -->
         <TextView
             android:layout_width="match_parent"
             android:layout_height="wrap_content"

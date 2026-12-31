@@ -78,4 +78,12 @@
     <string name="btn_ubx_log_start">Starta UBX-loggning</string>
     <string name="btn_ubx_log_stop">Stoppa UBX-loggning</string>
     <string name="ubx_log_idle">Ej aktiv • Sparas som &lt;UTC&gt;.ubx i Documents/GnssNtrip</string>
+
+    <string name="section_rover_antenna">Egen antenn (höjdkorrigering)</string>
+    <string name="hint_rover_antenna_height">Antennens fashöjd över punkten (m)</string>
+    <string name="hint_rover_antenna_height_desc">Höjden från mätpunkten upp till antennens fascentrum i meter (t.ex. 0,084 eller 2,064). Dras automatiskt bort från visad/sparad höjd (påverkar ej rådata i .ubx-loggen). Lämna tomt eller 0 för ingen korrigering.</string>
+
+    <string name="dialog_stop_ubx_title">Stoppa UBX-loggning?</string>
+    <string name="btn_stop">Stoppa</string>
+    <string name="dialog_reset_title">Nollställ medelvärde?</string>
 </resources>
