@@ -24,7 +24,7 @@
     <string name="label_station">Station (Mountpoint)</string>
     <string name="btn_fetch_stations">Hämta stationer</string>
     <string name="cb_apply_base_pco">Kompensera basantennens PCO</string>
-    <string name="hint_apply_base_pco">Korrigerar höjd/plan med officiell IGS20/EPN20-kalibrering utifrån RTCM 1007/1008/1033 (t.ex. EUREF-enkelstationer). Påverkar ej ADVNULLANTENNA (Swepos nätverks-RTK).</string>
+    <string name="hint_apply_base_pco">Korrigerar visad/sparad höjd och plan med officiell IGS20/EPN20-kalibrering utifrån RTCM 1007/1008/1033 (t.ex. EUREF-enkelstationer). Påverkar ej ADVNULLANTENNA (Swepos nätverks-RTK) eller rådata i .ubx-loggen.</string>
 
     <string name="dialog_ble_title">Bluetooth LE-enheter</string>
     <string name="ble_scanning">Söker efter Bluetooth LE-enheter…</string>

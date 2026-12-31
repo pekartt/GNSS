@@ -69,8 +69,7 @@
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:layout_marginTop="10dp"
-            android:hint="@string/hint_password"
-            app:endIconMode="password_toggle">
+            android:hint="@string/hint_password">
 
             <com.google.android.material.textfield.TextInputEditText
                 android:id="@+id/etPassword"
@@ -224,8 +223,7 @@
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:layout_marginTop="10dp"
-            android:hint="@string/hint_geotorget_pass"
-            app:endIconMode="password_toggle">
+            android:hint="@string/hint_geotorget_pass">
 
             <com.google.android.material.textfield.TextInputEditText
                 android:id="@+id/etGeotorgetPassword"
