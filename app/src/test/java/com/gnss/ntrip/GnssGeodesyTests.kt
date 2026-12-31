@@ -1247,4 +1247,50 @@ class GnssGeodesyTests {
         )
         assertEquals(151.635, mslPos.rh2000Height, 1e-6)
     }
+
+    @Test
+    fun testSecretBoxAesGcmRoundTripAndLegacyDetection() {
+        val keyGen = javax.crypto.KeyGenerator.getInstance("AES").apply { init(256) }
+        val key1 = keyGen.generateKey()
+        val key2 = keyGen.generateKey()
+
+        // 1. Kryptering & dekryptering med svenska tecken och specialtecken
+        val secret = "HemligtLösenord_ÅÄÖ!#2026"
+        val enc1 = com.gnss.ntrip.data.SecretBox.encryptWithKey(key1, secret)
+        val enc2 = com.gnss.ntrip.data.SecretBox.encryptWithKey(key1, secret)
+        assertTrue(com.gnss.ntrip.data.SecretBox.isEncrypted(enc1))
+        assertFalse("Klartext får aldrig synas i lagrat värde", enc1.contains(secret))
+        assertFalse("Varje kryptering ska använda en unik slumpmässig IV", enc1 == enc2)
+
+        val dec1 = com.gnss.ntrip.data.SecretBox.decryptWithKey(key1, enc1)
+        assertFalse(dec1.failed)
+        assertFalse(dec1.wasPlaintext)
+        assertEquals(secret, dec1.plaintext)
+
+        val dec2 = com.gnss.ntrip.data.SecretBox.decryptWithKey(key1, enc2)
+        assertEquals(secret, dec2.plaintext)
+
+        // 2. Äldre okrypterat lösenord detekteras för automatisk migrering
+        val legacy = com.gnss.ntrip.data.SecretBox.decryptWithKey(key1, "gammalt_klartext_losen")
+        assertFalse(legacy.failed)
+        assertTrue(legacy.wasPlaintext)
+        assertEquals("gammalt_klartext_losen", legacy.plaintext)
+
+        // 3. Tom sträng -> tom sträng
+        assertEquals("", com.gnss.ntrip.data.SecretBox.encryptWithKey(key1, ""))
+        val emptyDec = com.gnss.ntrip.data.SecretBox.decryptWithKey(key1, "")
+        assertFalse(emptyDec.failed)
+        assertFalse(emptyDec.wasPlaintext)
+        assertEquals("", emptyDec.plaintext)
+
+        // 4. Fel nyckel eller manipulerad chiffertext nekas säkert utan krasch
+        val wrongKey = com.gnss.ntrip.data.SecretBox.decryptWithKey(key2, enc1)
+        assertTrue(wrongKey.failed)
+        assertEquals("", wrongKey.plaintext)
+
+        val tampered = enc1.dropLast(2) + "AA"
+        val tamperedDec = com.gnss.ntrip.data.SecretBox.decryptWithKey(key1, tampered)
+        assertTrue(tamperedDec.failed)
+        assertEquals("", tamperedDec.plaintext)
+    }
 }

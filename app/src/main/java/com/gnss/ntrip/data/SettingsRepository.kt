@@ -45,12 +45,39 @@ class SettingsRepository(context: Context) {
 
     private val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
 
+    init {
+        migrateLegacyPasswordsIfNeeded()
+    }
+
+    private fun migrateLegacyPasswordsIfNeeded() {
+        readSecret(KEY_PASSWORD)
+        readSecret(KEY_GT_PASSWORD)
+    }
+
+    private fun readSecret(key: String): String {
+        val stored = prefs.getString(key, "").orEmpty()
+        if (stored.isEmpty()) return ""
+        val result = SecretBox.decrypt(stored)
+        if (result.wasPlaintext && result.plaintext.isNotEmpty()) {
+            // Migrera befintligt klartextlösenord automatiskt till krypterat format
+            runCatching { SecretBox.encrypt(result.plaintext) }.getOrNull()?.let { encrypted ->
+                prefs.edit().putString(key, encrypted).apply()
+            }
+        }
+        return result.plaintext
+    }
+
+    private fun encryptForStorage(plaintext: String): String {
+        if (plaintext.isEmpty()) return ""
+        return SecretBox.encrypt(plaintext)
+    }
+
     fun load(): NtripSettings {
         return NtripSettings(
             casterHost = prefs.getString(KEY_HOST, "nrtk-swepos.lm.se").orEmpty(),
             port = prefs.getInt(KEY_PORT, 80),
             username = prefs.getString(KEY_USERNAME, "").orEmpty(),
-            password = prefs.getString(KEY_PASSWORD, "").orEmpty(),
+            password = readSecret(KEY_PASSWORD),
             mountpoint = prefs.getString(KEY_MOUNTPOINT, "").orEmpty(),
             applyBaseAntennaPco = prefs.getBoolean(KEY_APPLY_BASE_PCO, true)
         )
@@ -61,7 +88,7 @@ class SettingsRepository(context: Context) {
             .putString(KEY_HOST, settings.casterHost.trim())
             .putInt(KEY_PORT, settings.port)
             .putString(KEY_USERNAME, settings.username.trim())
-            .putString(KEY_PASSWORD, settings.password)
+            .putString(KEY_PASSWORD, encryptForStorage(settings.password))
             .putString(KEY_MOUNTPOINT, settings.mountpoint.trim())
             .putBoolean(KEY_APPLY_BASE_PCO, settings.applyBaseAntennaPco)
             .apply()
@@ -73,7 +100,7 @@ class SettingsRepository(context: Context) {
                 .orEmpty()
                 .ifBlank { GeotorgetSettings.DEFAULT_STAC_URL },
             username = prefs.getString(KEY_GT_USERNAME, "").orEmpty(),
-            password = prefs.getString(KEY_GT_PASSWORD, "").orEmpty()
+            password = readSecret(KEY_GT_PASSWORD)
         )
     }
 
@@ -81,7 +108,7 @@ class SettingsRepository(context: Context) {
         prefs.edit()
             .putString(KEY_GT_STAC_URL, settings.stacUrl.trim())
             .putString(KEY_GT_USERNAME, settings.username.trim())
-            .putString(KEY_GT_PASSWORD, settings.password)
+            .putString(KEY_GT_PASSWORD, encryptForStorage(settings.password))
             .apply()
     }
 
