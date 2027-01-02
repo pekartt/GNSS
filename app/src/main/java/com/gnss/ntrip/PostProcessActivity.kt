@@ -48,6 +48,8 @@ class PostProcessActivity : AppCompatActivity() {
 
     private var roverUri: Uri? = null
     private var roverDisplayName: String = ""
+    private var roverSizeBytes: Long = -1L
+    private var roverHasEmbeddedNav: Boolean? = null
     private var baseUri: Uri? = null
     private var baseDisplayName: String = ""
     private var baseHeaderPreview: RinexHeaderInfo? = null
@@ -68,9 +70,12 @@ class PostProcessActivity : AppCompatActivity() {
             roverUri = uri
             val (name, size) = queryDisplayNameAndSize(uri)
             roverDisplayName = name
+            roverSizeBytes = size
+            roverHasEmbeddedNav = null
             val sizePart = if (size >= 0L) " (${UbxRawLogger.formatByteCount(size)})" else ""
             binding.tvRoverFileInfo.text = "Vald: $name$sizePart"
             binding.tvRoverFileInfo.setTextColor(getColor(R.color.status_ok))
+            inspectRoverFileAsync(uri, name, size)
         }
     }
 
@@ -163,12 +168,8 @@ class PostProcessActivity : AppCompatActivity() {
             pickNavLauncher.launch(arrayOf("*/*"))
         }
         binding.btnClearNavFile.setOnClickListener {
-            navUri = null
-            navDisplayName = null
-            binding.tvNavFileInfo.text =
-                "Automatisk från .ubx (SFRBX). Välj endast separat MN/.nav-fil om roverfilen saknar navigationsdata."
-            binding.tvNavFileInfo.setTextColor(getColor(R.color.text_secondary))
-            binding.btnClearNavFile.visibility = View.GONE
+            clearSelectedNavFile()
+            updateNavSectionUi()
         }
 
         binding.cbPpkApplyBasePco.setOnCheckedChangeListener { _, _ ->
@@ -219,6 +220,68 @@ class PostProcessActivity : AppCompatActivity() {
         }
     }
 
+    private fun clearSelectedNavFile() {
+        navUri = null
+        navDisplayName = null
+        binding.btnClearNavFile.visibility = View.GONE
+    }
+
+    private fun inspectRoverFileAsync(uri: Uri, displayName: String, size: Long) {
+        val lower = displayName.lowercase(Locale.US)
+        val isUbx = lower.endsWith(".ubx") || lower.endsWith(".ubx.gz")
+        if (!isUbx) {
+            roverHasEmbeddedNav = false
+            updateNavSectionUi()
+            return
+        }
+
+        lifecycleScope.launch(Dispatchers.IO) {
+            val hasNav = runCatching {
+                contentResolver.openInputStream(uri)?.use { stream ->
+                    PpkEngine.ubxContainsNavigationData(stream)
+                } ?: false
+            }.getOrDefault(false)
+
+            withContext(Dispatchers.Main) {
+                if (roverUri != uri) return@withContext
+                roverHasEmbeddedNav = hasNav
+                val sizePart = if (size >= 0L) " (${UbxRawLogger.formatByteCount(size)})" else ""
+                if (hasNav) {
+                    binding.tvRoverFileInfo.text = "Vald: $displayName$sizePart • inkl. navigationsdata"
+                    clearSelectedNavFile()
+                } else {
+                    binding.tvRoverFileInfo.text = "Vald: $displayName$sizePart • saknar navigationsdata (SFRBX)"
+                }
+                updateNavSectionUi()
+            }
+        }
+    }
+
+    private fun updateNavSectionUi() {
+        val hasEmbeddedNav = roverHasEmbeddedNav
+        if (roverUri == null || hasEmbeddedNav == true) {
+            binding.layoutNavFileSection.visibility = View.GONE
+            return
+        }
+
+        binding.layoutNavFileSection.visibility = View.VISIBLE
+        if (navUri == null) {
+            val isUbx = roverDisplayName.lowercase(Locale.US).let {
+                it.endsWith(".ubx") || it.endsWith(".ubx.gz")
+            }
+            if (isUbx && hasEmbeddedNav == false) {
+                binding.tvNavFileInfo.text =
+                    "Rover-filen (.ubx) saknar navigationsdata (SFRBX) – välj separat navigationsfil (MN / .nav / .26p)."
+                binding.tvNavFileInfo.setTextColor(getColor(R.color.status_warn))
+            } else {
+                binding.tvNavFileInfo.text =
+                    "Välj separat navigationsfil (MN / .nav / .26p) om den inte redan ingår i basens ZIP-arkiv."
+                binding.tvNavFileInfo.setTextColor(getColor(R.color.text_secondary))
+            }
+            binding.btnClearNavFile.visibility = View.GONE
+        }
+    }
+
     private fun inspectBaseHeaderAsync(uri: Uri, displayName: String) {
         binding.tvBaseMetadataInfo.visibility = View.VISIBLE
         binding.tvBaseMetadataInfo.text = "Läser RINEX-huvud…"
@@ -252,12 +315,20 @@ class PostProcessActivity : AppCompatActivity() {
             }.getOrNull()
 
             withContext(Dispatchers.Main) {
+                if (baseUri != uri) return@withContext
                 baseHeaderPreview = preview
-                if (preview != null) {
-                    if (preview.coordFrameHint == RinexCoordFrameHint.ITRF_IGS) {
-                        binding.cbPpkBaseSweref99.isChecked = false
-                    } else if (preview.coordFrameHint == RinexCoordFrameHint.SWEREF99_ETRS89) {
+                when (preview?.coordFrameHint) {
+                    RinexCoordFrameHint.SWEREF99_ETRS89 -> {
                         binding.cbPpkBaseSweref99.isChecked = true
+                        binding.cbPpkBaseSweref99.visibility = View.GONE
+                    }
+                    RinexCoordFrameHint.ITRF_IGS -> {
+                        binding.cbPpkBaseSweref99.isChecked = false
+                        binding.cbPpkBaseSweref99.visibility = View.GONE
+                    }
+                    else -> {
+                        binding.cbPpkBaseSweref99.isChecked = true
+                        binding.cbPpkBaseSweref99.visibility = View.VISIBLE
                     }
                 }
                 updateBaseMetadataUi()

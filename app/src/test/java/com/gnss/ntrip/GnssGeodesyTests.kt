@@ -1470,5 +1470,37 @@ class GnssGeodesyTests {
             tmpDir.deleteRecursively()
         }
     }
+
+    @Test
+    fun testUbxContainsNavigationDataDetection() {
+        val rawxOnly = com.gnss.ntrip.gnss.UbxStreamDemuxer.buildFrame(
+            com.gnss.ntrip.gnss.UbxFrame.CLASS_RXM,
+            com.gnss.ntrip.gnss.UbxFrame.ID_RXM_RAWX,
+            byteArrayOf(0x01, 0x02, 0x03, 0x04)
+        )
+        val sfrbx = com.gnss.ntrip.gnss.UbxStreamDemuxer.buildFrame(
+            com.gnss.ntrip.gnss.UbxFrame.CLASS_RXM,
+            com.gnss.ntrip.gnss.UbxFrame.ID_RXM_SFRBX,
+            byteArrayOf(0x00, 0x05, 0x01, 0x02, 0x03, 0x04)
+        )
+
+        // Endast RAWX -> saknar navigationsdata
+        assertFalse(
+            com.gnss.ntrip.ppk.PpkEngine.ubxContainsNavigationData(rawxOnly.inputStream())
+        )
+
+        // RAWX + SFRBX -> har navigationsdata
+        val combined = rawxOnly + sfrbx
+        assertTrue(
+            com.gnss.ntrip.ppk.PpkEngine.ubxContainsNavigationData(combined.inputStream())
+        )
+
+        // Även GZIP-komprimerad .ubx.gz med SFRBX detekteras
+        val gzOut = java.io.ByteArrayOutputStream()
+        java.util.zip.GZIPOutputStream(gzOut).use { it.write(combined) }
+        assertTrue(
+            com.gnss.ntrip.ppk.PpkEngine.ubxContainsNavigationData(gzOut.toByteArray().inputStream())
+        )
+    }
 }
 

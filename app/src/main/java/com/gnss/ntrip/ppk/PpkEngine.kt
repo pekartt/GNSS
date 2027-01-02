@@ -7,6 +7,8 @@ import com.gnss.ntrip.geodesy.GeodeticCoordinate
 import com.gnss.ntrip.geodesy.Swen17GeoidModel
 import com.gnss.ntrip.geodesy.Sweref99TmConverter
 import com.gnss.ntrip.geodesy.Sweref99TmPosition
+import com.gnss.ntrip.gnss.UbxFrame
+import com.gnss.ntrip.gnss.UbxStreamDemuxer
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
@@ -16,6 +18,7 @@ import java.io.BufferedReader
 import java.io.File
 import java.io.FileInputStream
 import java.io.FileOutputStream
+import java.io.InputStream
 import java.io.InputStreamReader
 import java.util.Locale
 import java.util.zip.GZIPInputStream
@@ -89,6 +92,44 @@ data class PpkResult(
  * (convbin + rnx2rtkp) och Hatanaka CRX2RNX.
  */
 object PpkEngine {
+
+    private const val UBX_ID_RXM_SFRB = 0x11
+
+    /**
+     * Skannar snabbt en UBX-ström (även .ubx.gz) efter giltiga navigationsmeddelanden
+     * (UBX-RXM-SFRBX eller äldre UBX-RXM-SFRB). Avbryter direkt vid första träff.
+     */
+    fun ubxContainsNavigationData(stream: InputStream, maxScanBytes: Int = 2 * 1024 * 1024): Boolean {
+        val buffered = BufferedInputStream(stream)
+        buffered.mark(4)
+        val b0 = buffered.read()
+        val b1 = buffered.read()
+        buffered.reset()
+        val source: InputStream = if (b0 == 0x1F && b1 == 0x8B) {
+            GZIPInputStream(buffered)
+        } else {
+            buffered
+        }
+
+        val demuxer = UbxStreamDemuxer()
+        val chunk = ByteArray(32 * 1024)
+        var scanned = 0
+        while (scanned < maxScanBytes) {
+            val toRead = minOf(chunk.size, maxScanBytes - scanned)
+            val n = source.read(chunk, 0, toRead)
+            if (n <= 0) break
+            scanned += n
+            val slice = if (n == chunk.size) chunk else chunk.copyOf(n)
+            val res = demuxer.feed(slice)
+            if (res.ubxFrames.any {
+                    it.isRxmSfrbx || (it.msgClass == UbxFrame.CLASS_RXM && it.msgId == UBX_ID_RXM_SFRB)
+                }
+            ) {
+                return true
+            }
+        }
+        return false
+    }
 
     suspend fun runStaticPpk(
         tools: PpkNativeTools,
