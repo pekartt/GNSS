@@ -1739,5 +1739,75 @@ class GnssGeodesyTests {
         assertEquals(3, spt0Fallback.candidates.size)
         assertEquals("/rinex3/2026/364/BORA00SWE_R_20263640000_01D_30S_MO.crx.gz", spt0Fallback.candidates[0].remotePathOrUrl)
     }
+
+    @Test
+    fun testSweposStationCatalogAndUbxPositionScan() {
+        // 1. Läs in den inbyggda officiella Lantmäteriet-listan (541 Swepos-stationer)
+        val csvFile = File("src/main/assets/swepos_stations.csv")
+        assertTrue("Inbyggd Swepos CSV saknas: ${csvFile.absolutePath}", csvFile.exists())
+        val catalog = csvFile.inputStream().use {
+            com.gnss.ntrip.ppk.SweposStationCatalog.parseCsv(it, isCustomImported = false, dateHint = "2027-01-02")
+        }
+        assertTrue("Förväntade >500 Swepos-stationer, fick ${catalog.stations.size}", catalog.stations.size > 500)
+
+        // Kontrollera Onsala (SWEREF 99 XYZ -> ~57.3953° N, 11.9255° E)
+        val onsa = catalog.findByFileId("0ONS00SWE")
+        assertNotNull(onsa)
+        assertEquals("Onsala", onsa!!.name)
+        assertEquals("ONSA.0", onsa.marker)
+        assertEquals(57.3953, onsa.latitudeDeg, 0.002)
+        assertEquals(11.9255, onsa.longitudeDeg, 0.002)
+
+        // 2. EUREF -> Swepos FilID-översättning
+        assertTrue(catalog.resolveSweposFileIds("MAR600SWE").contains("6MAR"))
+        assertTrue(catalog.resolveSweposFileIds("ONSA00SWE").contains("0ONS"))
+        assertTrue(catalog.resolveSweposFileIds("LOV600SWE").contains("6LOV"))
+        assertTrue(catalog.resolveSweposFileIds("NOR700SWE").contains("7NOR"))
+        assertTrue(catalog.resolveSweposFileIds("SPT000SWE").contains("0BOR"))
+
+        // 3. Avståndssortering från en punkt nära Onsala -> Onsala ska ligga överst (< 1 km)
+        val nearest = catalog.nearestStations(57.3953, 11.9255, limit = 3)
+        assertEquals("Onsala", nearest[0].first.name)
+        assertTrue("Förväntade < 0.5 km till Onsala, fick ${nearest[0].second}", nearest[0].second < 0.5)
+
+        // 4. Swepos-matchning via katalog: MAR600SWE ska hitta 6MAR00SWE direkt
+        val sweposWithCatalog = com.gnss.ntrip.ppk.RinexBaseDownloader.filterSweposCandidatesWithFallback(
+            fileNames = listOf(
+                "6MAR00SWE_R_20263640000_01D_30S_MO.crx.gz",
+                "0ONS00SWE_R_20263640000_01D_30S_MO.crx.gz"
+            ),
+            stationQuery = "MAR600SWE",
+            year = 2026,
+            doy = 364,
+            remotePrefix = "/rinex3/2026/364",
+            sweposCatalog = catalog,
+            preferSweposStationList = false
+        )
+        assertFalse(sweposWithCatalog.isStationFallbackList)
+        assertEquals(1, sweposWithCatalog.candidates.size)
+        assertEquals("6MAR00SWE_R_20263640000_01D_30S_MO.crx.gz", sweposWithCatalog.candidates[0].fileName)
+
+        // 5. UBX-NAV-PVT positionsextraktion ur .ubx-ström
+        val pvtPayload = ByteArray(92)
+        pvtPayload[20] = 3 // 3D-fix
+        val lonRaw = (11.9255 * 1e7).toInt()
+        val latRaw = (57.3953 * 1e7).toInt()
+        val hRaw = (45.0 * 1e3).toInt()
+        fun putLe32(arr: ByteArray, off: Int, v: Int) {
+            arr[off] = (v and 0xFF).toByte()
+            arr[off + 1] = ((v ushr 8) and 0xFF).toByte()
+            arr[off + 2] = ((v ushr 16) and 0xFF).toByte()
+            arr[off + 3] = ((v ushr 24) and 0xFF).toByte()
+        }
+        putLe32(pvtPayload, 24, lonRaw)
+        putLe32(pvtPayload, 28, latRaw)
+        putLe32(pvtPayload, 32, hRaw)
+        val navPvtFrame = com.gnss.ntrip.gnss.UbxStreamDemuxer.buildFrame(0x01, 0x07, pvtPayload)
+        val scan = com.gnss.ntrip.ppk.PpkEngine.scanUbxRoverStream(navPvtFrame.inputStream())
+        assertFalse(scan.hasNavigationData)
+        assertNotNull(scan.approxPosition)
+        assertEquals(57.3953, scan.approxPosition!!.latitudeDeg, 1e-4)
+        assertEquals(11.9255, scan.approxPosition!!.longitudeDeg, 1e-4)
+    }
 }
 

@@ -166,6 +166,40 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    private var activeSweposCatalogStatusView: TextView? = null
+    private var activeSweposCatalogResetBtn: View? = null
+
+    private val pickSweposCsvLauncher = registerForActivityResult(
+        ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri == null) return@registerForActivityResult
+        lifecycleScope.launch {
+            val result = withContext(Dispatchers.IO) {
+                runCatching {
+                    val bytes = contentResolver.openInputStream(uri)?.use { it.readBytes() }
+                        ?: error("Kunde inte läsa vald CSV-fil.")
+                    com.gnss.ntrip.ppk.SweposStationCatalog.saveCustomCsv(applicationContext, bytes)
+                }
+            }
+            result.onSuccess { catalog ->
+                activeSweposCatalogStatusView?.text = "Stationslista: ${catalog.sourceLabel}"
+                activeSweposCatalogResetBtn?.visibility =
+                    if (catalog.isCustomImported) View.VISIBLE else View.GONE
+                Toast.makeText(
+                    this@MainActivity,
+                    "Swepos-stationslista importerad (${catalog.stations.size} stationer).",
+                    Toast.LENGTH_LONG
+                ).show()
+            }.onFailure { err ->
+                Toast.makeText(
+                    this@MainActivity,
+                    err.message ?: "Kunde inte tolka CSV-filen.",
+                    Toast.LENGTH_LONG
+                ).show()
+            }
+        }
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         binding = ActivityMainBinding.inflate(layoutInflater)
@@ -336,7 +370,12 @@ class MainActivity : AppCompatActivity() {
         }
 
         binding.btnPostProcess.setOnClickListener {
-            startActivity(Intent(this, PostProcessActivity::class.java))
+            val intent = Intent(this, PostProcessActivity::class.java)
+            latestGga?.let { gga ->
+                intent.putExtra(PostProcessActivity.EXTRA_LAST_LAT, gga.latitudeDeg)
+                intent.putExtra(PostProcessActivity.EXTRA_LAST_LON, gga.longitudeDeg)
+            }
+            startActivity(intent)
         }
 
         binding.btnOrtofoto.setOnClickListener {
@@ -744,6 +783,35 @@ class MainActivity : AppCompatActivity() {
         val layoutSweposCreds = view.findViewById<View>(R.id.layoutSweposRinexCredentials)
         val etSweposRinexUser = view.findViewById<TextInputEditText>(R.id.etSweposRinexUsername)
         val etSweposRinexPass = view.findViewById<TextInputEditText>(R.id.etSweposRinexPassword)
+        val tvSweposCatalogStatus = view.findViewById<TextView>(R.id.tvSweposCatalogStatus)
+        val btnImportSweposCsv = view.findViewById<View>(R.id.btnImportSweposCsv)
+        val btnResetSweposCsv = view.findViewById<View>(R.id.btnResetSweposCsv)
+
+        activeSweposCatalogStatusView = tvSweposCatalogStatus
+        activeSweposCatalogResetBtn = btnResetSweposCsv
+
+        lifecycleScope.launch(Dispatchers.IO) {
+            val catalog = com.gnss.ntrip.ppk.SweposStationCatalog.load(applicationContext)
+            withContext(Dispatchers.Main) {
+                if (activeSweposCatalogStatusView === tvSweposCatalogStatus) {
+                    tvSweposCatalogStatus.text = "Stationslista: ${catalog.sourceLabel}"
+                    btnResetSweposCsv.visibility = if (catalog.isCustomImported) View.VISIBLE else View.GONE
+                }
+            }
+        }
+        btnImportSweposCsv.setOnClickListener {
+            pickSweposCsvLauncher.launch(arrayOf("text/csv", "text/comma-separated-values", "text/plain", "*/*"))
+        }
+        btnResetSweposCsv.setOnClickListener {
+            lifecycleScope.launch {
+                val catalog = withContext(Dispatchers.IO) {
+                    com.gnss.ntrip.ppk.SweposStationCatalog.clearCustomCsv(applicationContext)
+                }
+                tvSweposCatalogStatus.text = "Stationslista: ${catalog.sourceLabel}"
+                btnResetSweposCsv.visibility = View.GONE
+                Toast.makeText(this@MainActivity, "Återställde inbyggd Swepos-stationslista.", Toast.LENGTH_SHORT).show()
+            }
+        }
 
         val rinexSources = RinexDownloadSource.values().toList()
         spinnerRinexSource.adapter = ArrayAdapter(
@@ -979,6 +1047,8 @@ class MainActivity : AppCompatActivity() {
 
         dialog.setOnDismissListener {
             fetchJob?.cancel()
+            activeSweposCatalogStatusView = null
+            activeSweposCatalogResetBtn = null
         }
         dialog.show()
     }

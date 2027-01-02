@@ -77,7 +77,7 @@ object RinexBaseDownloader {
     private const val MAX_PROBE_ATTEMPTS = 2
     private const val MAX_HTTP_ATTEMPTS = 3
     private const val MAX_CACHED_FILES = 20
-    private const val HTTP_USER_AGENT = "Mozilla/5.0 (compatible; GnssNtripApp/1.33)"
+    private const val HTTP_USER_AGENT = "Mozilla/5.0 (compatible; GnssNtripApp/1.34)"
 
     private const val MIRROR_EPN_HDC = "EUREF/EPN-HDC"
     private const val MIRROR_BEV = "EUREF/BEV"
@@ -378,12 +378,14 @@ object RinexBaseDownloader {
     }
 
     /**
-     * Swepos-specifik matchning i 3 steg:
-     * 1. Exakt 9-teckens / 4-teckens stationsmatch (t.ex. ONSA00SWE).
-     * 2. Om 4:e tecknet är en siffra (EUREF-kod som MAR6, VIS0, SUN6, NOR7, LOV6...) och ingen exakt
-     *    träff hittades: prova 3-bokstavsprefix (t.ex. MAR* -> MART00SWE, VIS* -> VISB00SWE).
-     * 3. Om fortfarande ingen träff: returnera samtliga observationsfiler för dagen så användaren
-     *    kan söka och välja bland alla Swepos-stationer i en dialog.
+     * Swepos-specifik matchning:
+     * - Om preferSweposStationList == true (ingen manuell Swepos-station vald): returnerar alla
+     *   dagens Swepos-filer så användaren kan välja närmaste station sorterad efter avstånd.
+     * - Annars:
+     *   1. Exakt 9-teckens / 4-teckens stationsmatch (t.ex. 0BOR00SWE eller 0BOR).
+     *   2. Översättning via SweposStationCatalog (t.ex. MAR6 -> 6MAR, ONSA -> 0ONS, SPT0 -> 0BOR).
+     *   3. 3-bokstavsprefix om 4:e tecknet är en siffra.
+     *   4. Fallback: samtliga dagens Swepos-filer för sökbar & avståndssorterad valdialog.
      */
     internal fun filterSweposCandidatesWithFallback(
         fileNames: List<String>,
@@ -392,25 +394,19 @@ object RinexBaseDownloader {
         doy: Int,
         remotePrefix: String,
         sizeLookup: Map<String, Long> = emptyMap(),
-        remotePathOverride: Map<String, String> = emptyMap()
+        remotePathOverride: Map<String, String> = emptyMap(),
+        sweposCatalog: SweposStationCatalog? = null,
+        preferSweposStationList: Boolean = false
     ): RinexSearchResult {
-        val exactOrSite4 = filterAndRankCandidates(
-            fileNames = fileNames,
-            stationQuery = stationQuery,
-            year = year,
-            doy = doy,
-            source = RinexDownloadSource.SWEPOS_SFTP,
-            remotePrefix = remotePrefix,
-            sizeLookup = sizeLookup,
-            remotePathOverride = remotePathOverride
-        )
-        if (exactOrSite4.isNotEmpty()) {
-            return RinexSearchResult(candidates = exactOrSite4, isStationFallbackList = false)
-        }
-
         val queryUpper = stationQuery.trim().uppercase(Locale.US)
         val site4 = queryUpper.take(4)
         val doyTag = String.format(Locale.US, "%04d%03d", year, doy)
+
+        val resolvedCatalogFileIds: Set<String> = if (sweposCatalog != null && queryUpper.length >= 4) {
+            sweposCatalog.resolveSweposFileIds(queryUpper).toSet()
+        } else {
+            emptySet()
+        }
 
         val allObsForDay = fileNames.distinct().mapNotNull { name ->
             val upper = name.uppercase(Locale.US)
@@ -421,11 +417,14 @@ object RinexBaseDownloader {
             } else {
                 "$remotePrefix/$name"
             }
+            val filePrefix4 = upper.take(4)
+            val isMatched = (site4.length == 4 && filePrefix4 == site4) ||
+                (filePrefix4 in resolvedCatalogFileIds)
             RinexRemoteCandidate(
                 fileName = name,
                 remotePathOrUrl = fullRemote,
                 source = RinexDownloadSource.SWEPOS_SFTP,
-                isExactStationMatch = false,
+                isExactStationMatch = isMatched,
                 sizeBytes = sizeLookup[name] ?: -1L
             )
         }.sortedWith(
@@ -445,7 +444,37 @@ object RinexBaseDownloader {
             return RinexSearchResult(candidates = emptyList(), diagnosticMessage = diag)
         }
 
-        // Steg 2: 3-bokstavsprefix för EUREF-namn där 4:e tecknet är en siffra (t.ex. MAR6 -> MART)
+        if (preferSweposStationList) {
+            return RinexSearchResult(
+                candidates = allObsForDay,
+                isStationFallbackList = true
+            )
+        }
+
+        // Steg 1: Exakt 9-teckens / 4-teckens match (t.ex. 0BOR eller 0BOR00SWE)
+        val exactOrSite4 = filterAndRankCandidates(
+            fileNames = fileNames,
+            stationQuery = stationQuery,
+            year = year,
+            doy = doy,
+            source = RinexDownloadSource.SWEPOS_SFTP,
+            remotePrefix = remotePrefix,
+            sizeLookup = sizeLookup,
+            remotePathOverride = remotePathOverride
+        )
+        if (exactOrSite4.isNotEmpty()) {
+            return RinexSearchResult(candidates = exactOrSite4, isStationFallbackList = false)
+        }
+
+        // Steg 2: Översättning via SweposStationCatalog (t.ex. MAR6 -> 6MAR, ONSA -> 0ONS, SPT0 -> 0BOR)
+        if (resolvedCatalogFileIds.isNotEmpty()) {
+            val catalogMatched = allObsForDay.filter { it.fileName.uppercase(Locale.US).take(4) in resolvedCatalogFileIds }
+            if (catalogMatched.isNotEmpty()) {
+                return RinexSearchResult(candidates = catalogMatched, isStationFallbackList = false)
+            }
+        }
+
+        // Steg 3: 3-bokstavsprefix för EUREF-namn där 4:e tecknet är en siffra (t.ex. MAR6 -> MART)
         if (site4.length == 4 && site4[3].isDigit()) {
             val site3 = site4.take(3)
             val prefix3 = allObsForDay.filter { it.fileName.uppercase(Locale.US).startsWith(site3) }
@@ -454,7 +483,7 @@ object RinexBaseDownloader {
             }
         }
 
-        // Steg 3: Visa sökbar lista över alla Swepos-stationer som finns denna dag
+        // Steg 4: Visa sökbar & avståndssorterad lista över alla Swepos-stationer som finns denna dag
         return RinexSearchResult(
             candidates = allObsForDay,
             isStationFallbackList = true
@@ -469,6 +498,8 @@ object RinexBaseDownloader {
         stationQuery: String,
         dateUtc: LocalDate,
         sweposCredentials: Pair<String, String>? = null,
+        sweposCatalog: SweposStationCatalog? = null,
+        preferSweposStationList: Boolean = false,
         onStatus: ((String) -> Unit)? = null
     ): RinexSearchResult {
         currentCoroutineContext().ensureActive()
@@ -479,7 +510,15 @@ object RinexBaseDownloader {
             RinexDownloadSource.SWEPOS_SFTP -> {
                 val creds = sweposCredentials
                     ?: error("Ange användarnamn och lösenord för Swepos under Inställningar.")
-                findSweposSftpCandidates(stationQuery, dateUtc, creds.first, creds.second, onStatus)
+                findSweposSftpCandidates(
+                    stationQuery = stationQuery,
+                    dateUtc = dateUtc,
+                    username = creds.first,
+                    password = creds.second,
+                    sweposCatalog = sweposCatalog,
+                    preferSweposStationList = preferSweposStationList,
+                    onStatus = onStatus
+                )
             }
         }
     }
@@ -491,7 +530,13 @@ object RinexBaseDownloader {
         sweposCredentials: Pair<String, String>? = null,
         onStatus: ((String) -> Unit)? = null
     ): List<RinexRemoteCandidate> {
-        return searchCandidates(source, stationQuery, dateUtc, sweposCredentials, onStatus).candidates
+        return searchCandidates(
+            source = source,
+            stationQuery = stationQuery,
+            dateUtc = dateUtc,
+            sweposCredentials = sweposCredentials,
+            onStatus = onStatus
+        ).candidates
     }
 
     /**
@@ -1026,6 +1071,8 @@ object RinexBaseDownloader {
         dateUtc: LocalDate,
         username: String,
         password: String,
+        sweposCatalog: SweposStationCatalog?,
+        preferSweposStationList: Boolean,
         onStatus: ((String) -> Unit)?
     ): RinexSearchResult {
         val year = dateUtc.year
@@ -1203,7 +1250,9 @@ object RinexBaseDownloader {
                 doy = doy,
                 remotePrefix = resolvedDir,
                 sizeLookup = sizes,
-                remotePathOverride = pathOverrides
+                remotePathOverride = pathOverrides,
+                sweposCatalog = sweposCatalog,
+                preferSweposStationList = preferSweposStationList
             )
         } finally {
             runCatching { channel?.disconnect() }

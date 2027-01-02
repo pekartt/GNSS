@@ -93,13 +93,23 @@ data class PpkResult(
  */
 object PpkEngine {
 
+    private const val UBX_CLASS_NAV = 0x01
+    private const val UBX_ID_NAV_POSECEF = 0x01
+    private const val UBX_ID_NAV_POSLLH = 0x02
+    private const val UBX_ID_NAV_PVT = 0x07
     private const val UBX_ID_RXM_SFRB = 0x11
 
+    data class UbxRoverScanResult(
+        val hasNavigationData: Boolean,
+        val approxPosition: GeodeticCoordinate?
+    )
+
     /**
-     * Skannar snabbt en UBX-ström (även .ubx.gz) efter giltiga navigationsmeddelanden
-     * (UBX-RXM-SFRBX eller äldre UBX-RXM-SFRB). Avbryter direkt vid första träff.
+     * Skannar snabbt en UBX-ström (även .ubx.gz) efter:
+     * 1. Navigationsmeddelanden (UBX-RXM-SFRBX / UBX-RXM-SFRB)
+     * 2. Ungefärlig roverposition från UBX-NAV-PVT, UBX-NAV-POSLLH eller UBX-NAV-POSECEF.
      */
-    fun ubxContainsNavigationData(stream: InputStream, maxScanBytes: Int = 2 * 1024 * 1024): Boolean {
+    fun scanUbxRoverStream(stream: InputStream, maxScanBytes: Int = 2 * 1024 * 1024): UbxRoverScanResult {
         val buffered = BufferedInputStream(stream)
         buffered.mark(4)
         val b0 = buffered.read()
@@ -114,6 +124,9 @@ object PpkEngine {
         val demuxer = UbxStreamDemuxer()
         val chunk = ByteArray(32 * 1024)
         var scanned = 0
+        var hasNav = false
+        var approxPos: GeodeticCoordinate? = null
+
         while (scanned < maxScanBytes) {
             val toRead = minOf(chunk.size, maxScanBytes - scanned)
             val n = source.read(chunk, 0, toRead)
@@ -121,14 +134,148 @@ object PpkEngine {
             scanned += n
             val slice = if (n == chunk.size) chunk else chunk.copyOf(n)
             val res = demuxer.feed(slice)
-            if (res.ubxFrames.any {
-                    it.isRxmSfrbx || (it.msgClass == UbxFrame.CLASS_RXM && it.msgId == UBX_ID_RXM_SFRB)
+            for (frame in res.ubxFrames) {
+                if (!hasNav && (frame.isRxmSfrbx ||
+                        (frame.msgClass == UbxFrame.CLASS_RXM && frame.msgId == UBX_ID_RXM_SFRB))
+                ) {
+                    hasNav = true
                 }
-            ) {
-                return true
+                if (approxPos == null && frame.msgClass == UBX_CLASS_NAV) {
+                    approxPos = parseNavFramePosition(frame)
+                }
+                if (hasNav && approxPos != null) {
+                    return UbxRoverScanResult(hasNavigationData = true, approxPosition = approxPos)
+                }
             }
         }
-        return false
+        return UbxRoverScanResult(hasNavigationData = hasNav, approxPosition = approxPos)
+    }
+
+    private fun parseNavFramePosition(frame: UbxFrame): GeodeticCoordinate? {
+        val raw = frame.rawBytes
+        val payloadOffset = 6
+        val payloadLen = frame.payloadLength
+        if (raw.size < payloadOffset + payloadLen + 2) return null
+
+        fun leInt32(off: Int): Int {
+            val i = payloadOffset + off
+            return (raw[i].toInt() and 0xFF) or
+                ((raw[i + 1].toInt() and 0xFF) shl 8) or
+                ((raw[i + 2].toInt() and 0xFF) shl 16) or
+                ((raw[i + 3].toInt() and 0xFF) shl 24)
+        }
+
+        return when (frame.msgId) {
+            UBX_ID_NAV_PVT -> {
+                if (payloadLen < 92) return null
+                val fixType = raw[payloadOffset + 20].toInt() and 0xFF
+                if (fixType < 2) return null
+                val lonDeg = leInt32(24) * 1e-7
+                val latDeg = leInt32(28) * 1e-7
+                val hM = leInt32(32) * 1e-3
+                if (latDeg in -90.0..90.0 && lonDeg in -180.0..180.0 && (latDeg != 0.0 || lonDeg != 0.0)) {
+                    GeodeticCoordinate(latDeg, lonDeg, hM)
+                } else {
+                    null
+                }
+            }
+            UBX_ID_NAV_POSLLH -> {
+                if (payloadLen < 28) return null
+                val lonDeg = leInt32(4) * 1e-7
+                val latDeg = leInt32(8) * 1e-7
+                val hM = leInt32(12) * 1e-3
+                if (latDeg in -90.0..90.0 && lonDeg in -180.0..180.0 && (latDeg != 0.0 || lonDeg != 0.0)) {
+                    GeodeticCoordinate(latDeg, lonDeg, hM)
+                } else {
+                    null
+                }
+            }
+            UBX_ID_NAV_POSECEF -> {
+                if (payloadLen < 20) return null
+                val x = leInt32(4) * 0.01
+                val y = leInt32(8) * 0.01
+                val z = leInt32(12) * 0.01
+                val r = kotlin.math.sqrt(x * x + y * y + z * z)
+                if (r in 6_000_000.0..6_800_000.0) {
+                    Sweref99TmConverter.ecefToGeodetic(com.gnss.ntrip.geodesy.EcefCoordinate(x, y, z))
+                } else {
+                    null
+                }
+            }
+            else -> null
+        }
+    }
+
+    /**
+     * Skannar snabbt en UBX-ström (även .ubx.gz) efter giltiga navigationsmeddelanden
+     * (UBX-RXM-SFRBX eller äldre UBX-RXM-SFRB). Avbryter direkt vid första träff.
+     */
+    fun ubxContainsNavigationData(stream: InputStream, maxScanBytes: Int = 2 * 1024 * 1024): Boolean {
+        return scanUbxRoverStream(stream, maxScanBytes).hasNavigationData
+    }
+
+    /**
+     * Beräknar snabbt ungefärlig position (Single Point Positioning) ur ett kort UBX-utdrag
+     * med RAWX + SFRBX när filen saknar inbäddade UBX-NAV-PVT-paket.
+     */
+    suspend fun estimateApproxPositionFromUbxSpp(
+        tools: PpkNativeTools,
+        ubxSnippetFile: File,
+        workDir: File
+    ): GeodeticCoordinate? {
+        if (!tools.convbin.exists() || !tools.rnx2rtkp.exists()) return null
+        workDir.mkdirs()
+        return try {
+            val obsFile = File(workDir, "spp.obs")
+            val navFile = File(workDir, "spp.nav")
+            val posFile = File(workDir, "spp.pos")
+
+            runProcess(
+                command = listOf(
+                    tools.convbin.absolutePath,
+                    "-r", "ubx",
+                    "-v", "3.04",
+                    "-o", obsFile.absolutePath,
+                    "-n", navFile.absolutePath,
+                    ubxSnippetFile.absolutePath
+                ),
+                workDir = workDir,
+                onLine = {}
+            )
+            if (!obsFile.exists() || obsFile.length() == 0L) return null
+
+            // Kolla först om convbin redan skrev APPROX POSITION XYZ i obs-headern
+            val headerXyz = runCatching { RinexHeaderParser.parseFile(obsFile)?.approxPositionXyz }.getOrNull()
+            if (headerXyz != null) {
+                val r = kotlin.math.sqrt(headerXyz.x * headerXyz.x + headerXyz.y * headerXyz.y + headerXyz.z * headerXyz.z)
+                if (r in 6_000_000.0..6_800_000.0) {
+                    return Sweref99TmConverter.ecefToGeodetic(headerXyz)
+                }
+            }
+
+            if (!navFile.exists() || navFile.length() == 0L) return null
+            runProcess(
+                command = listOf(
+                    tools.rnx2rtkp.absolutePath,
+                    "-p", "0",
+                    "-o", posFile.absolutePath,
+                    obsFile.absolutePath,
+                    navFile.absolutePath
+                ),
+                workDir = workDir,
+                onLine = {}
+            )
+            if (!posFile.exists() || posFile.length() == 0L) return null
+            val parsed = PpkPosParser.parseFile(posFile) ?: return null
+            val best = parsed.bestEpoch
+            GeodeticCoordinate(best.latitudeDeg, best.longitudeDeg, best.ellipsoidalHeightM)
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (_: Exception) {
+            null
+        } finally {
+            runCatching { workDir.deleteRecursively() }
+        }
     }
 
     suspend fun runStaticPpk(

@@ -22,7 +22,9 @@ import com.gnss.ntrip.data.SettingsRepository
 import com.gnss.ntrip.data.UbxRawLogger
 import com.gnss.ntrip.databinding.ActivityPostProcessBinding
 import com.gnss.ntrip.geodesy.AntennaPcoCatalog
+import com.gnss.ntrip.geodesy.GeodeticCoordinate
 import com.gnss.ntrip.geodesy.Swen17GeoidModel
+import com.gnss.ntrip.geodesy.Sweref99TmConverter
 import com.gnss.ntrip.gnss.AveragedPosition
 import com.gnss.ntrip.ppk.PpkConfig
 import com.gnss.ntrip.ppk.PpkEngine
@@ -34,18 +36,22 @@ import com.gnss.ntrip.ppk.RinexCoordFrameHint
 import com.gnss.ntrip.ppk.RinexHeaderInfo
 import com.gnss.ntrip.ppk.RinexHeaderParser
 import com.gnss.ntrip.ppk.RinexRemoteCandidate
+import com.gnss.ntrip.ppk.SweposStation
+import com.gnss.ntrip.ppk.SweposStationCatalog
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.io.BufferedInputStream
 import java.io.BufferedOutputStream
 import java.io.File
 import java.io.FileOutputStream
 import java.time.LocalDate
 import java.time.ZoneOffset
 import java.util.Locale
+import java.util.zip.GZIPInputStream
 
 class PostProcessActivity : AppCompatActivity() {
 
@@ -58,11 +64,16 @@ class PostProcessActivity : AppCompatActivity() {
     @Volatile
     private var antennaPcoCatalog: AntennaPcoCatalog? = null
 
+    @Volatile
+    private var sweposCatalog: SweposStationCatalog? = null
+
     private var roverUri: Uri? = null
     private var roverDisplayName: String = ""
     private var roverSizeBytes: Long = -1L
     private var roverDateUtc: LocalDate? = null
     private var roverHasEmbeddedNav: Boolean? = null
+    private var roverApproxCoord: GeodeticCoordinate? = null
+    private var fallbackLastCoord: GeodeticCoordinate? = null
     private var baseUri: Uri? = null
     private var baseLocalFile: File? = null
     private var baseDisplayName: String = ""
@@ -88,6 +99,7 @@ class PostProcessActivity : AppCompatActivity() {
             roverSizeBytes = size
             roverDateUtc = RinexBaseDownloader.parseDateFromRoverName(name)
             roverHasEmbeddedNav = null
+            roverApproxCoord = null
             val sizePart = if (size >= 0L) " (${UbxRawLogger.formatByteCount(size)})" else ""
             binding.tvRoverFileInfo.text = "Vald: $name$sizePart"
             binding.tvRoverFileInfo.setTextColor(getColor(R.color.status_ok))
@@ -130,6 +142,12 @@ class PostProcessActivity : AppCompatActivity() {
         super.onCreate(savedInstanceState)
         binding = ActivityPostProcessBinding.inflate(layoutInflater)
         setContentView(binding.root)
+
+        val extraLat = intent.getDoubleExtra(EXTRA_LAST_LAT, Double.NaN)
+        val extraLon = intent.getDoubleExtra(EXTRA_LAST_LON, Double.NaN)
+        if (!extraLat.isNaN() && !extraLon.isNaN()) {
+            fallbackLastCoord = GeodeticCoordinate(extraLat, extraLon, 0.0)
+        }
 
         settingsRepository = SettingsRepository(this)
         requestedOrientation = settingsRepository.loadScreenOrientation().activityInfoMode
@@ -214,22 +232,63 @@ class PostProcessActivity : AppCompatActivity() {
         updateDownloadBaseButtonLabel()
     }
 
+    private fun effectiveRoverCoordForDistance(): GeodeticCoordinate? {
+        return roverApproxCoord ?: fallbackLastCoord
+    }
+
+    private fun formatKm(km: Double): String {
+        return if (km < 10.0) {
+            String.format(Locale.US, "%.1f km", km).replace('.', ',')
+        } else {
+            String.format(Locale.US, "%.0f km", km)
+        }
+    }
+
     private fun updateDownloadBaseButtonLabel() {
         val rinexSettings = settingsRepository.loadRinexDownload()
         val ntripSettings = settingsRepository.load()
+        val source = rinexSettings.source
+        val date = roverDateUtc
+        val srcLabel = source.shortLabel
+
+        if (source == RinexDownloadSource.SWEPOS_SFTP && rinexSettings.stationOverride.isBlank()) {
+            val coord = effectiveRoverCoordForDistance()
+            val nearest = if (coord != null) {
+                sweposCatalog?.nearestStations(coord.latitudeDeg, coord.longitudeDeg, limit = 1)?.firstOrNull()
+            } else {
+                null
+            }
+            binding.btnDownloadBaseFile.text = when {
+                date != null && nearest != null -> {
+                    val doy3 = String.format(Locale.US, "%03d", date.dayOfYear)
+                    "Välj Swepos • ${date.year} dag $doy3 (närmast: ${nearest.first.name} ${formatKm(nearest.second)})"
+                }
+                date != null -> {
+                    val doy3 = String.format(Locale.US, "%03d", date.dayOfYear)
+                    "Välj Swepos-station • ${date.year} dag $doy3"
+                }
+                else -> "Välj Swepos-station automatiskt"
+            }
+            return
+        }
+
         val station = RinexBaseDownloader.resolveEffectiveStation(
             rinexSettings.stationOverride,
             ntripSettings.mountpoint
         )
-        val date = roverDateUtc
-        val srcLabel = rinexSettings.source.shortLabel
+        val sweposName = if (source == RinexDownloadSource.SWEPOS_SFTP && station != null) {
+            sweposCatalog?.findByFileId(station)?.name
+        } else {
+            null
+        }
+        val stationLabel = if (station != null && sweposName != null) "$station ($sweposName)" else station
 
         binding.btnDownloadBaseFile.text = when {
-            station != null && date != null -> {
+            stationLabel != null && date != null -> {
                 val doy3 = String.format(Locale.US, "%03d", date.dayOfYear)
-                "Hämta $station • ${date.year} dag $doy3 ($srcLabel)"
+                "Hämta $stationLabel • ${date.year} dag $doy3 ($srcLabel)"
             }
-            station != null -> "Hämta basfil ($station • $srcLabel)"
+            stationLabel != null -> "Hämta basfil ($stationLabel • $srcLabel)"
             date != null -> {
                 val doy3 = String.format(Locale.US, "%03d", date.dayOfYear)
                 "Hämta basfil • ${date.year} dag $doy3 ($srcLabel)"
@@ -310,8 +369,23 @@ class PostProcessActivity : AppCompatActivity() {
             ntripSettings.mountpoint
         )
 
+        // För Swepos utan manuell överstyrning: gå direkt till avståndssorterad Swepos-stationslista
+        // (fungerar även om NTRIP är Nätverks-RTK som MSM_GNSS eller om EUREF-station ligger längre bort)
+        if (rinexSettings.source == RinexDownloadSource.SWEPOS_SFTP && rinexSettings.stationOverride.isBlank()) {
+            startBaseFileLookupAndDownload(
+                stationQuery = station.orEmpty(),
+                dateUtc = dateUtc,
+                preferSweposStationList = true
+            )
+            return
+        }
+
         if (station != null) {
-            startBaseFileLookupAndDownload(station, dateUtc)
+            startBaseFileLookupAndDownload(
+                stationQuery = station,
+                dateUtc = dateUtc,
+                preferSweposStationList = false
+            )
             return
         }
 
@@ -335,7 +409,11 @@ class PostProcessActivity : AppCompatActivity() {
                 } else {
                     settingsRepository.saveRinexDownload(rinexSettings.copy(stationOverride = normalized))
                     updateDownloadBaseButtonLabel()
-                    startBaseFileLookupAndDownload(normalized, dateUtc)
+                    startBaseFileLookupAndDownload(
+                        stationQuery = normalized,
+                        dateUtc = dateUtc,
+                        preferSweposStationList = false
+                    )
                 }
             }
             .setNegativeButton(R.string.btn_cancel, null)
@@ -355,7 +433,11 @@ class PostProcessActivity : AppCompatActivity() {
         }
     }
 
-    private fun startBaseFileLookupAndDownload(stationQuery: String, dateUtc: LocalDate) {
+    private fun startBaseFileLookupAndDownload(
+        stationQuery: String,
+        dateUtc: LocalDate,
+        preferSweposStationList: Boolean
+    ) {
         val rinexSettings = settingsRepository.loadRinexDownload()
         val ntripSettings = settingsRepository.load()
         val source = rinexSettings.source
@@ -365,18 +447,28 @@ class PostProcessActivity : AppCompatActivity() {
             null
         }
         val doy3 = String.format(Locale.US, "%03d", dateUtc.dayOfYear)
+        val initialText = if (preferSweposStationList) {
+            "Hämtar stationslista (${dateUtc.year} dag $doy3) från Swepos…"
+        } else {
+            "Söker efter $stationQuery (${dateUtc.year} dag $doy3) på ${source.shortLabel}…"
+        }
 
         baseDownloadJob?.cancel()
-        setBaseDownloadingUi(true, "Söker efter $stationQuery (${dateUtc.year} dag $doy3) på ${source.shortLabel}…")
+        setBaseDownloadingUi(true, initialText)
 
         baseDownloadJob = lifecycleScope.launch {
             try {
+                val catalog = sweposCatalog ?: withContext(Dispatchers.IO) {
+                    SweposStationCatalog.load(applicationContext).also { sweposCatalog = it }
+                }
                 val searchResult = withContext(Dispatchers.IO) {
                     RinexBaseDownloader.searchCandidates(
                         source = source,
                         stationQuery = stationQuery,
                         dateUtc = dateUtc,
                         sweposCredentials = sweposCreds,
+                        sweposCatalog = catalog,
+                        preferSweposStationList = preferSweposStationList,
                         onStatus = { statusMsg ->
                             runOnUiThread {
                                 if (!isDestroyed && !isFinishing) {
@@ -410,13 +502,16 @@ class PostProcessActivity : AppCompatActivity() {
                         stationQuery = stationQuery,
                         year = dateUtc.year,
                         doy3 = doy3,
-                        sweposCreds = sweposCreds
+                        sweposCreds = sweposCreds,
+                        catalog = catalog,
+                        roverCoord = effectiveRoverCoordForDistance(),
+                        isFromRoverFile = roverApproxCoord != null
                     )
                 } else if (candidates.size == 1) {
                     downloadCandidateAndSelect(candidates.first(), sweposCreds)
                 } else {
                     setBaseDownloadingUi(false)
-                    showCandidatePickerDialog(candidates, stationQuery, sweposCreds)
+                    showCandidatePickerDialog(candidates, stationQuery, sweposCreds, catalog)
                 }
             } catch (_: CancellationException) {
                 setBaseDownloadingUi(false, "Hämtning av basfil avbröts.")
@@ -457,12 +552,25 @@ class PostProcessActivity : AppCompatActivity() {
     private fun showCandidatePickerDialog(
         candidates: List<RinexRemoteCandidate>,
         stationQuery: String,
-        sweposCreds: Pair<String, String>?
+        sweposCreds: Pair<String, String>?,
+        catalog: SweposStationCatalog? = null
     ) {
+        val coord = effectiveRoverCoordForDistance()
         val labels = candidates.map { cand ->
+            val st = catalog?.findByFileId(cand.stationId9())
             val tag = if (cand.isExactStationMatch) " ★" else ""
+            val distStr = if (st != null && coord != null) {
+                " • ${formatKm(SweposStationCatalog.distanceKm(coord.latitudeDeg, coord.longitudeDeg, st.latitudeDeg, st.longitudeDeg))}"
+            } else {
+                ""
+            }
             val sizePart = if (cand.sizeBytes > 0L) " (${UbxRawLogger.formatByteCount(cand.sizeBytes)})" else ""
-            "${cand.stationId9()}$tag$sizePart\n${cand.fileName}"
+            val header = if (st != null) {
+                "${st.name} (${cand.stationId9()})$tag$distStr"
+            } else {
+                "${cand.stationId9()}$tag$sizePart"
+            }
+            "$header\n${cand.fileName}"
         }.toTypedArray()
 
         MaterialAlertDialogBuilder(this)
@@ -475,38 +583,91 @@ class PostProcessActivity : AppCompatActivity() {
             .show()
     }
 
+    private data class EnrichedStationRow(
+        val candidate: RinexRemoteCandidate,
+        val station: SweposStation?,
+        val distanceKm: Double?
+    )
+
     private fun showSearchableStationPickerDialog(
         candidates: List<RinexRemoteCandidate>,
         stationQuery: String,
         year: Int,
         doy3: String,
-        sweposCreds: Pair<String, String>?
+        sweposCreds: Pair<String, String>?,
+        catalog: SweposStationCatalog?,
+        roverCoord: GeodeticCoordinate?,
+        isFromRoverFile: Boolean
     ) {
+        val enrichedAll = candidates.map { cand ->
+            val st = catalog?.findByFileId(cand.stationId9())
+            val dist = if (st != null && roverCoord != null) {
+                SweposStationCatalog.distanceKm(
+                    roverCoord.latitudeDeg,
+                    roverCoord.longitudeDeg,
+                    st.latitudeDeg,
+                    st.longitudeDeg
+                )
+            } else {
+                null
+            }
+            EnrichedStationRow(cand, st, dist)
+        }.sortedWith(
+            compareBy<EnrichedStationRow> { it.distanceKm ?: Double.MAX_VALUE }
+                .thenBy { it.station?.name?.lowercase(Locale.US) ?: "\uFFFF" }
+                .thenBy { it.candidate.stationId9() }
+        )
+
         val padPx = (16 * resources.displayMetrics.density).toInt()
         val container = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(padPx, padPx / 2, padPx, 0)
         }
 
+        val infoText = buildString {
+            append("${enrichedAll.size} Swepos-filer för $year dag $doy3. ")
+            if (roverCoord != null) {
+                append(
+                    if (isFromRoverFile) {
+                        "Sorterade efter avstånd från vald .ubx-fil (närmast överst)."
+                    } else {
+                        "Sorterade efter avstånd från senaste GNSS-position (närmast överst)."
+                    }
+                )
+            } else {
+                append("Sök på ortsnamn (t.ex. Borås, Onsala) eller stationskod.")
+            }
+            if (stationQuery.isNotBlank() && enrichedAll.none { it.candidate.isExactStationMatch }) {
+                append("\n(Ingen direktträff för $stationQuery.)")
+            }
+        }
         val info = TextView(this).apply {
-            text = "Ingen fil på Swepos började på $stationQuery ($year dag $doy3). " +
-                "Hittade ${candidates.size} Swepos-filer — sök och välj station nedan:"
+            text = infoText
             textSize = 13f
             setTextColor(getColor(R.color.text_secondary))
         }
         container.addView(info)
 
         val searchBox = EditText(this).apply {
-            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_CAP_CHARACTERS
-            hint = "Sök stationskod (t.ex. ONSA, BORA, MART)…"
+            inputType = InputType.TYPE_CLASS_TEXT
+            hint = "Sök ort eller kod (t.ex. Borås, Onsala, 0BOR)…"
             isSingleLine = true
         }
         container.addView(searchBox)
 
-        val filtered = candidates.toMutableList()
-        fun formatRow(c: RinexRemoteCandidate): String {
+        val filtered = enrichedAll.toMutableList()
+        fun formatRow(row: EnrichedStationRow): String {
+            val c = row.candidate
+            val st = row.station
+            val star = if (c.isExactStationMatch) " ★" else ""
+            val distPart = row.distanceKm?.let { " • ${formatKm(it)}" } ?: ""
             val sizePart = if (c.sizeBytes > 0L) " (${UbxRawLogger.formatByteCount(c.sizeBytes)})" else ""
-            return "${c.stationId9()}$sizePart — ${c.fileName}"
+            return if (st != null) {
+                val clsPart = if (st.calcClass.isNotBlank()) " • ${st.calcClass}" else ""
+                "${st.name} (${c.stationId9()})$star$distPart\n${st.marker}$clsPart$sizePart"
+            } else {
+                "${c.stationId9()}$star$sizePart\n${c.fileName}"
+            }
         }
 
         val adapter = ArrayAdapter(
@@ -518,7 +679,7 @@ class PostProcessActivity : AppCompatActivity() {
             this.adapter = adapter
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
-                (340 * resources.displayMetrics.density).toInt()
+                (350 * resources.displayMetrics.density).toInt()
             )
         }
         container.addView(listView)
@@ -527,14 +688,21 @@ class PostProcessActivity : AppCompatActivity() {
             override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) = Unit
             override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) = Unit
             override fun afterTextChanged(s: Editable?) {
-                val q = s?.toString().orEmpty().trim().uppercase(Locale.US)
+                val q = s?.toString().orEmpty().trim().lowercase(Locale.US)
                 filtered.clear()
                 if (q.isEmpty()) {
-                    filtered.addAll(candidates)
+                    filtered.addAll(enrichedAll)
                 } else {
                     filtered.addAll(
-                        candidates.filter {
-                            it.stationId9().contains(q) || it.fileName.uppercase(Locale.US).contains(q)
+                        enrichedAll.filter { row ->
+                            val st = row.station
+                            (st != null && (
+                                st.name.lowercase(Locale.US).contains(q) ||
+                                    st.marker.lowercase(Locale.US).contains(q) ||
+                                    st.fileId.lowercase(Locale.US).contains(q)
+                                )) ||
+                                row.candidate.stationId9().lowercase(Locale.US).contains(q) ||
+                                row.candidate.fileName.lowercase(Locale.US).contains(q)
                         }
                     )
                 }
@@ -551,7 +719,7 @@ class PostProcessActivity : AppCompatActivity() {
             .create()
 
         listView.setOnItemClickListener { _, _, position, _ ->
-            val chosen = filtered.getOrNull(position) ?: return@setOnItemClickListener
+            val chosen = filtered.getOrNull(position)?.candidate ?: return@setOnItemClickListener
             dialog.dismiss()
             launchCandidateDownload(chosen, sweposCreds)
         }
@@ -603,7 +771,9 @@ class PostProcessActivity : AppCompatActivity() {
         } else {
             "hämtad från ${result.candidate.displayOrigin()}"
         }
-        binding.tvBaseFileInfo.text = "Vald: ${result.candidate.fileName} ($sizePart) • $originLabel"
+        val stName = sweposCatalog?.findByFileId(result.candidate.stationId9())?.name
+        val nameSuffix = if (stName != null) " ($stName)" else ""
+        binding.tvBaseFileInfo.text = "Vald: ${result.candidate.fileName}$nameSuffix ($sizePart) • $originLabel"
         binding.tvBaseFileInfo.setTextColor(getColor(R.color.status_ok))
         inspectBaseHeaderLocalFileAsync(result.localFile)
     }
@@ -634,7 +804,9 @@ class PostProcessActivity : AppCompatActivity() {
         lifecycleScope.launch(Dispatchers.IO) {
             geoidModel = runCatching { Swen17GeoidModel.loadFromAssets(applicationContext) }.getOrNull()
             antennaPcoCatalog = runCatching { AntennaPcoCatalog.loadFromAssets(applicationContext) }.getOrNull()
+            sweposCatalog = runCatching { SweposStationCatalog.load(applicationContext) }.getOrNull()
             withContext(Dispatchers.Main) {
+                updateDownloadBaseButtonLabel()
                 if (baseHeaderPreview != null) {
                     updateBaseMetadataUi()
                 }
@@ -654,27 +826,100 @@ class PostProcessActivity : AppCompatActivity() {
         if (!isUbx) {
             roverHasEmbeddedNav = false
             updateNavSectionUi()
+            // Försök även läsa APPROX POSITION XYZ från RINEX-rover för avståndssortering
+            lifecycleScope.launch(Dispatchers.IO) {
+                val approx = runCatching {
+                    val temp = File(cacheDir, "rover_header_preview.tmp")
+                    try {
+                        contentResolver.openInputStream(uri)?.use { stream ->
+                            BufferedOutputStream(FileOutputStream(temp)).use { out ->
+                                val buf = ByteArray(16 * 1024)
+                                var copied = 0
+                                while (copied < 256 * 1024) {
+                                    val r = stream.read(buf)
+                                    if (r <= 0) break
+                                    out.write(buf, 0, r)
+                                    copied += r
+                                }
+                            }
+                        }
+                        val xyz = RinexHeaderParser.parseFile(temp)?.approxPositionXyz
+                        xyz?.let { Sweref99TmConverter.ecefToGeodetic(it) }
+                    } finally {
+                        temp.delete()
+                    }
+                }.getOrNull()
+                withContext(Dispatchers.Main) {
+                    if (roverUri != uri) return@withContext
+                    roverApproxCoord = approx
+                    updateDownloadBaseButtonLabel()
+                }
+            }
             return
         }
 
         lifecycleScope.launch(Dispatchers.IO) {
-            val hasNav = runCatching {
+            val scan = runCatching {
                 contentResolver.openInputStream(uri)?.use { stream ->
-                    PpkEngine.ubxContainsNavigationData(stream)
-                } ?: false
-            }.getOrDefault(false)
+                    PpkEngine.scanUbxRoverStream(stream)
+                }
+            }.getOrNull() ?: PpkEngine.UbxRoverScanResult(hasNavigationData = false, approxPosition = null)
 
             withContext(Dispatchers.Main) {
                 if (roverUri != uri) return@withContext
-                roverHasEmbeddedNav = hasNav
+                roverHasEmbeddedNav = scan.hasNavigationData
+                roverApproxCoord = scan.approxPosition
                 val sizePart = if (size >= 0L) " (${UbxRawLogger.formatByteCount(size)})" else ""
-                if (hasNav) {
+                if (scan.hasNavigationData) {
                     binding.tvRoverFileInfo.text = "Vald: $displayName$sizePart • inkl. navigationsdata"
                     clearSelectedNavFile()
                 } else {
                     binding.tvRoverFileInfo.text = "Vald: $displayName$sizePart • saknar navigationsdata (SFRBX)"
                 }
                 updateNavSectionUi()
+                updateDownloadBaseButtonLabel()
+            }
+
+            // Om .ubx har RAWX + SFRBX men saknar inbäddad NAV-PVT: räkna snabbt ut ungefärlig position (SPP)
+            if (scan.approxPosition == null && scan.hasNavigationData) {
+                val sppWork = File(cacheDir, "spp_probe_${System.currentTimeMillis()}")
+                val sppCoord = runCatching {
+                    sppWork.mkdirs()
+                    val snippet = File(sppWork, "snippet.ubx")
+                    contentResolver.openInputStream(uri)?.use { rawIn ->
+                        val buffered = BufferedInputStream(rawIn)
+                        buffered.mark(4)
+                        val b0 = buffered.read()
+                        val b1 = buffered.read()
+                        buffered.reset()
+                        val src = if (b0 == 0x1F && b1 == 0x8B) GZIPInputStream(buffered) else buffered
+                        BufferedOutputStream(FileOutputStream(snippet)).use { out ->
+                            val buf = ByteArray(32 * 1024)
+                            var copied = 0
+                            val maxSnippetBytes = 512 * 1024
+                            while (copied < maxSnippetBytes) {
+                                val r = src.read(buf, 0, minOf(buf.size, maxSnippetBytes - copied))
+                                if (r <= 0) break
+                                out.write(buf, 0, r)
+                                copied += r
+                            }
+                        }
+                    }
+                    PpkEngine.estimateApproxPositionFromUbxSpp(
+                        tools = PpkNativeTools.fromContext(applicationContext),
+                        ubxSnippetFile = snippet,
+                        workDir = sppWork
+                    )
+                }.getOrNull()
+                runCatching { sppWork.deleteRecursively() }
+
+                if (sppCoord != null) {
+                    withContext(Dispatchers.Main) {
+                        if (roverUri != uri) return@withContext
+                        roverApproxCoord = sppCoord
+                        updateDownloadBaseButtonLabel()
+                    }
+                }
             }
         }
     }
@@ -1141,5 +1386,10 @@ class PostProcessActivity : AppCompatActivity() {
         baseDownloadJob?.cancel()
         ppkJob?.cancel()
         super.onDestroy()
+    }
+
+    companion object {
+        const val EXTRA_LAST_LAT = "extra_last_lat"
+        const val EXTRA_LAST_LON = "extra_last_lon"
     }
 }
