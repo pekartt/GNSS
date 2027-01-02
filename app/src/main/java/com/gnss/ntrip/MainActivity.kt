@@ -182,7 +182,7 @@ class MainActivity : AppCompatActivity() {
                 }
             }
             result.onSuccess { catalog ->
-                activeSweposCatalogStatusView?.text = "Stationslista: ${catalog.sourceLabel}"
+                activeSweposCatalogStatusView?.text = "Swepos stationslista: ${catalog.sourceLabel}"
                 activeSweposCatalogResetBtn?.visibility =
                     if (catalog.isCustomImported) View.VISIBLE else View.GONE
                 Toast.makeText(
@@ -794,7 +794,7 @@ class MainActivity : AppCompatActivity() {
             val catalog = com.gnss.ntrip.ppk.SweposStationCatalog.load(applicationContext)
             withContext(Dispatchers.Main) {
                 if (activeSweposCatalogStatusView === tvSweposCatalogStatus) {
-                    tvSweposCatalogStatus.text = "Stationslista: ${catalog.sourceLabel}"
+                    tvSweposCatalogStatus.text = "Swepos stationslista: ${catalog.sourceLabel}"
                     btnResetSweposCsv.visibility = if (catalog.isCustomImported) View.VISIBLE else View.GONE
                 }
             }
@@ -807,7 +807,7 @@ class MainActivity : AppCompatActivity() {
                 val catalog = withContext(Dispatchers.IO) {
                     com.gnss.ntrip.ppk.SweposStationCatalog.clearCustomCsv(applicationContext)
                 }
-                tvSweposCatalogStatus.text = "Stationslista: ${catalog.sourceLabel}"
+                tvSweposCatalogStatus.text = "Swepos stationslista: ${catalog.sourceLabel}"
                 btnResetSweposCsv.visibility = View.GONE
                 Toast.makeText(this@MainActivity, "Återställde inbyggd Swepos-stationslista.", Toast.LENGTH_SHORT).show()
             }

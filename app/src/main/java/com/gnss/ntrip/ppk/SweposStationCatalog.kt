@@ -263,11 +263,11 @@ class SweposStationCatalog private constructor(
             }
 
             val label = if (isCustomImported) {
-                "Importerad lista (${result.size} stationer)"
+                "Egen importerad lista (${result.size} stationer)"
             } else if (!dateHint.isNullOrBlank()) {
-                "Inbyggd lista $dateHint (${result.size} stationer)"
+                "Inbyggd ($dateHint, ${result.size} stationer – klar att använda)"
             } else {
-                "Inbyggd lista (${result.size} stationer)"
+                "Inbyggd (${result.size} stationer – klar att använda)"
             }
 
             return SweposStationCatalog(

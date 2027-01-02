@@ -338,25 +338,36 @@
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
                 android:layout_marginTop="12dp"
-                android:text="Stationslista: Inbyggd lista"
-                android:textColor="@color/text_primary"
+                android:text="Swepos stationslista: Inbyggd (klar att använda)"
+                android:textColor="@color/status_ok"
                 android:textSize="13sp"
                 android:textStyle="bold" />
+
+            <TextView
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="4dp"
+                android:text="Behöver inte ändras – alla 541 Swepos-stationer ingår redan i appen. Om nya stationer tillkommer i framtiden kan du valfritt uppdatera listan med en ny CSV från Lantmäteriets 'Hämta koordinatlista'. (PPK använder alltid koordinaterna i RINEX-filen.)"
+                android:textColor="@color/text_secondary"
+                android:textSize="12sp" />
 
             <LinearLayout
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
-                android:layout_marginTop="6dp"
+                android:layout_marginTop="2dp"
+                android:gravity="center_vertical"
                 android:orientation="horizontal">
 
                 <com.google.android.material.button.MaterialButton
                     android:id="@+id/btnImportSweposCsv"
-                    style="@style/Widget.Material3.Button.OutlinedButton"
-                    android:layout_width="0dp"
+                    style="@style/Widget.Material3.Button.TextButton"
+                    android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
-                    android:layout_weight="1"
-                    android:text="Importera .csv…"
-                    android:textAllCaps="false" />
+                    android:minHeight="36dp"
+                    android:paddingHorizontal="4dp"
+                    android:text="Uppdatera lista från .csv (valfritt)…"
+                    android:textAllCaps="false"
+                    android:textSize="12sp" />
 
                 <com.google.android.material.button.MaterialButton
                     android:id="@+id/btnResetSweposCsv"
@@ -364,18 +375,13 @@
                     android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
                     android:layout_marginStart="6dp"
-                    android:text="Återställ"
+                    android:minHeight="36dp"
+                    android:paddingHorizontal="4dp"
+                    android:text="Återställ standard"
                     android:textAllCaps="false"
+                    android:textSize="12sp"
                     android:visibility="gone" />
             </LinearLayout>
-
-            <TextView
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:layout_marginTop="4dp"
-                android:text="Används för ortsnamn och avstånd i stationslistan (efterberäkningen använder alltid koordinaterna i RINEX-filen). Du kan när som helst importera en ny CSV från Lantmäteriets 'Hämta koordinatlista'."
-                android:textColor="@color/text_secondary"
-                android:textSize="12sp" />
         </LinearLayout>
 
         <!-- Avdelare -->

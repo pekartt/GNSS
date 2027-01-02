@@ -245,7 +245,7 @@ object PpkEngine {
             if (!obsFile.exists() || obsFile.length() == 0L) return null
 
             // Kolla först om convbin redan skrev APPROX POSITION XYZ i obs-headern
-            val headerXyz = runCatching { RinexHeaderParser.parseFile(obsFile)?.approxPositionXyz }.getOrNull()
+            val headerXyz = runCatching { RinexHeaderParser.parseFile(obsFile).approxPositionXyz }.getOrNull()
             if (headerXyz != null) {
                 val r = kotlin.math.sqrt(headerXyz.x * headerXyz.x + headerXyz.y * headerXyz.y + headerXyz.z * headerXyz.z)
                 if (r in 6_000_000.0..6_800_000.0) {

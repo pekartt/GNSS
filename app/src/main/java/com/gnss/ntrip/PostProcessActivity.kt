@@ -198,11 +198,8 @@ class PostProcessActivity : AppCompatActivity() {
         binding.btnPickRoverFile.setOnClickListener {
             pickRoverLauncher.launch(arrayOf("*/*"))
         }
-        binding.btnPickBaseFile.setOnClickListener {
-            pickBaseLauncher.launch(arrayOf("*/*"))
-        }
-        binding.btnDownloadBaseFile.setOnClickListener {
-            onDownloadBaseFileClicked()
+        binding.btnChooseBase.setOnClickListener {
+            showBaseSourceChooserDialog()
         }
         binding.btnCancelBaseDownload.setOnClickListener {
             baseDownloadJob?.cancel()
@@ -245,63 +242,85 @@ class PostProcessActivity : AppCompatActivity() {
     }
 
     private fun updateDownloadBaseButtonLabel() {
-        val rinexSettings = settingsRepository.loadRinexDownload()
-        val ntripSettings = settingsRepository.load()
-        val source = rinexSettings.source
         val date = roverDateUtc
-        val srcLabel = source.shortLabel
-
-        if (source == RinexDownloadSource.SWEPOS_SFTP && rinexSettings.stationOverride.isBlank()) {
-            val coord = effectiveRoverCoordForDistance()
-            val nearest = if (coord != null) {
-                sweposCatalog?.nearestStations(coord.latitudeDeg, coord.longitudeDeg, limit = 1)?.firstOrNull()
-            } else {
-                null
-            }
-            binding.btnDownloadBaseFile.text = when {
-                date != null && nearest != null -> {
-                    val doy3 = String.format(Locale.US, "%03d", date.dayOfYear)
-                    "Välj Swepos • ${date.year} dag $doy3 (närmast: ${nearest.first.name} ${formatKm(nearest.second)})"
-                }
-                date != null -> {
-                    val doy3 = String.format(Locale.US, "%03d", date.dayOfYear)
-                    "Välj Swepos-station • ${date.year} dag $doy3"
-                }
-                else -> "Välj Swepos-station automatiskt"
-            }
-            return
-        }
-
-        val station = RinexBaseDownloader.resolveEffectiveStation(
-            rinexSettings.stationOverride,
-            ntripSettings.mountpoint
-        )
-        val sweposName = if (source == RinexDownloadSource.SWEPOS_SFTP && station != null) {
-            sweposCatalog?.findByFileId(station)?.name
+        binding.btnChooseBase.text = if (date != null) {
+            val doy3 = String.format(Locale.US, "%03d", date.dayOfYear)
+            "Välj basstation / basfil • ${date.year} dag $doy3"
         } else {
-            null
-        }
-        val stationLabel = if (station != null && sweposName != null) "$station ($sweposName)" else station
-
-        binding.btnDownloadBaseFile.text = when {
-            stationLabel != null && date != null -> {
-                val doy3 = String.format(Locale.US, "%03d", date.dayOfYear)
-                "Hämta $stationLabel • ${date.year} dag $doy3 ($srcLabel)"
-            }
-            stationLabel != null -> "Hämta basfil ($stationLabel • $srcLabel)"
-            date != null -> {
-                val doy3 = String.format(Locale.US, "%03d", date.dayOfYear)
-                "Hämta basfil • ${date.year} dag $doy3 ($srcLabel)"
-            }
-            else -> "Hämta basfil automatiskt ($srcLabel)"
+            getString(R.string.ppk_btn_choose_base)
         }
     }
 
-    private fun onDownloadBaseFileClicked() {
+    private enum class BaseChoiceAction {
+        SWEPOS,
+        EUREF,
+        LOCAL_FILE
+    }
+
+    private fun showBaseSourceChooserDialog() {
+        val rinexSettings = settingsRepository.loadRinexDownload()
+        val ntripSettings = settingsRepository.load()
+        val hasSweposCreds = RinexBaseDownloader.resolveSweposCredentials(rinexSettings, ntripSettings) != null
+        val coord = effectiveRoverCoordForDistance()
+        val nearestSwepos = if (coord != null) {
+            sweposCatalog?.nearestStations(coord.latitudeDeg, coord.longitudeDeg, limit = 1)?.firstOrNull()
+        } else {
+            null
+        }
+        val effectiveStation = RinexBaseDownloader.resolveEffectiveStation(
+            rinexSettings.stationOverride,
+            ntripSettings.mountpoint
+        )
+        val datePart = roverDateUtc?.let { d ->
+            " • ${d.year} dag ${String.format(Locale.US, "%03d", d.dayOfYear)}"
+        }.orEmpty()
+
+        val sweposSubtitle = when {
+            !hasSweposCreds -> "Kräver Swepos-konto i Inställningar"
+            rinexSettings.stationOverride.isNotBlank() -> {
+                val st = RinexBaseDownloader.resolveEffectiveStation(rinexSettings.stationOverride, "")
+                val name = st?.let { sweposCatalog?.findByFileId(it)?.name }
+                if (st != null && name != null) "$st ($name)$datePart" else "${st ?: rinexSettings.stationOverride}$datePart"
+            }
+            nearestSwepos != null -> "Närmast: ${nearestSwepos.first.name} (${formatKm(nearestSwepos.second)})$datePart"
+            else -> "Välj bland svenska Swepos-stationer$datePart"
+        }
+
+        val eurefSubtitle = if (effectiveStation != null) {
+            "$effectiveStation$datePart (Belgien / Österrike / Tyskland)"
+        } else {
+            "Öppet arkiv (Belgien / Österrike / Tyskland)$datePart"
+        }
+
+        val sweposItem = BaseChoiceAction.SWEPOS to "Hämta från Swepos (SFTP)\n$sweposSubtitle"
+        val eurefItem = BaseChoiceAction.EUREF to "Hämta från EUREF (gratis, inget konto)\n$eurefSubtitle"
+        val localItem = BaseChoiceAction.LOCAL_FILE to "Välj fil från telefonen\nÖppna egen .crx / .rnx / .gz / .zip"
+
+        val ordered = if (rinexSettings.source == RinexDownloadSource.SWEPOS_SFTP || hasSweposCreds) {
+            listOf(sweposItem, eurefItem, localItem)
+        } else {
+            listOf(eurefItem, sweposItem, localItem)
+        }
+
+        MaterialAlertDialogBuilder(this)
+            .setTitle("Välj basstation / basfil")
+            .setItems(ordered.map { it.second }.toTypedArray()) { _, which ->
+                when (ordered.getOrNull(which)?.first) {
+                    BaseChoiceAction.SWEPOS -> onDownloadBaseSourceChosen(RinexDownloadSource.SWEPOS_SFTP)
+                    BaseChoiceAction.EUREF -> onDownloadBaseSourceChosen(RinexDownloadSource.EUREF_BKG)
+                    BaseChoiceAction.LOCAL_FILE -> pickBaseLauncher.launch(arrayOf("*/*"))
+                    null -> Unit
+                }
+            }
+            .setNegativeButton(R.string.btn_cancel, null)
+            .show()
+    }
+
+    private fun onDownloadBaseSourceChosen(source: RinexDownloadSource) {
         if (roverUri == null) {
             Toast.makeText(
                 this,
-                "Välj din .ubx-fil först så att datumet kan räknas ut.",
+                "Välj din .ubx-fil i steg 1 först så att datumet kan räknas ut.",
                 Toast.LENGTH_LONG
             ).show()
             return
@@ -310,14 +329,15 @@ class PostProcessActivity : AppCompatActivity() {
         val rinexSettings = settingsRepository.loadRinexDownload()
         val ntripSettings = settingsRepository.load()
 
-        if (rinexSettings.source == RinexDownloadSource.SWEPOS_SFTP &&
+        if (source == RinexDownloadSource.SWEPOS_SFTP &&
             RinexBaseDownloader.resolveSweposCredentials(rinexSettings, ntripSettings) == null
         ) {
             MaterialAlertDialogBuilder(this)
                 .setTitle("Swepos-inloggning saknas")
                 .setMessage(
                     "För att hämta dygnsfiler från Swepos (sftp://swepos-open.lantmateriet.se) " +
-                        "behöver du ange ditt användarnamn och lösenord från Swepos tjänsteportal under Inställningar."
+                        "behöver du ange ditt användarnamn och lösenord från Swepos tjänsteportal under Inställningar.\n\n" +
+                        "Tips: EUREF fungerar helt utan konto."
                 )
                 .setPositiveButton(R.string.btn_ok, null)
                 .show()
@@ -329,12 +349,12 @@ class PostProcessActivity : AppCompatActivity() {
             promptForUtcDateThenContinue { chosenDate ->
                 roverDateUtc = chosenDate
                 updateDownloadBaseButtonLabel()
-                resolveStationAndStartBaseDownload(chosenDate)
+                resolveStationAndStartBaseDownload(source, chosenDate)
             }
             return
         }
 
-        resolveStationAndStartBaseDownload(date)
+        resolveStationAndStartBaseDownload(source, date)
     }
 
     private fun promptForUtcDateThenContinue(onDateReady: (LocalDate) -> Unit) {
@@ -361,7 +381,7 @@ class PostProcessActivity : AppCompatActivity() {
             .show()
     }
 
-    private fun resolveStationAndStartBaseDownload(dateUtc: LocalDate) {
+    private fun resolveStationAndStartBaseDownload(source: RinexDownloadSource, dateUtc: LocalDate) {
         val rinexSettings = settingsRepository.loadRinexDownload()
         val ntripSettings = settingsRepository.load()
         val station = RinexBaseDownloader.resolveEffectiveStation(
@@ -371,8 +391,9 @@ class PostProcessActivity : AppCompatActivity() {
 
         // För Swepos utan manuell överstyrning: gå direkt till avståndssorterad Swepos-stationslista
         // (fungerar även om NTRIP är Nätverks-RTK som MSM_GNSS eller om EUREF-station ligger längre bort)
-        if (rinexSettings.source == RinexDownloadSource.SWEPOS_SFTP && rinexSettings.stationOverride.isBlank()) {
+        if (source == RinexDownloadSource.SWEPOS_SFTP && rinexSettings.stationOverride.isBlank()) {
             startBaseFileLookupAndDownload(
+                source = source,
                 stationQuery = station.orEmpty(),
                 dateUtc = dateUtc,
                 preferSweposStationList = true
@@ -382,6 +403,7 @@ class PostProcessActivity : AppCompatActivity() {
 
         if (station != null) {
             startBaseFileLookupAndDownload(
+                source = source,
                 stationQuery = station,
                 dateUtc = dateUtc,
                 preferSweposStationList = false
@@ -410,6 +432,7 @@ class PostProcessActivity : AppCompatActivity() {
                     settingsRepository.saveRinexDownload(rinexSettings.copy(stationOverride = normalized))
                     updateDownloadBaseButtonLabel()
                     startBaseFileLookupAndDownload(
+                        source = source,
                         stationQuery = normalized,
                         dateUtc = dateUtc,
                         preferSweposStationList = false
@@ -421,8 +444,7 @@ class PostProcessActivity : AppCompatActivity() {
     }
 
     private fun setBaseDownloadingUi(downloading: Boolean, statusText: String? = null) {
-        binding.btnDownloadBaseFile.isEnabled = !downloading && ppkJob?.isActive != true
-        binding.btnPickBaseFile.isEnabled = !downloading && ppkJob?.isActive != true
+        binding.btnChooseBase.isEnabled = !downloading && ppkJob?.isActive != true
         binding.btnCancelBaseDownload.visibility = if (downloading) View.VISIBLE else View.GONE
         binding.progressBaseDownload.visibility = if (downloading) View.VISIBLE else View.GONE
         if (statusText != null) {
@@ -434,13 +456,13 @@ class PostProcessActivity : AppCompatActivity() {
     }
 
     private fun startBaseFileLookupAndDownload(
+        source: RinexDownloadSource,
         stationQuery: String,
         dateUtc: LocalDate,
         preferSweposStationList: Boolean
     ) {
         val rinexSettings = settingsRepository.loadRinexDownload()
         val ntripSettings = settingsRepository.load()
-        val source = rinexSettings.source
         val sweposCreds = if (source == RinexDownloadSource.SWEPOS_SFTP) {
             RinexBaseDownloader.resolveSweposCredentials(rinexSettings, ntripSettings)
         } else {
@@ -843,7 +865,7 @@ class PostProcessActivity : AppCompatActivity() {
                                 }
                             }
                         }
-                        val xyz = RinexHeaderParser.parseFile(temp)?.approxPositionXyz
+                        val xyz = RinexHeaderParser.parseFile(temp).approxPositionXyz
                         xyz?.let { Sweref99TmConverter.ecefToGeodetic(it) }
                     } finally {
                         temp.delete()
@@ -1209,8 +1231,7 @@ class PostProcessActivity : AppCompatActivity() {
         val downloading = baseDownloadJob?.isActive == true
         binding.btnRunPpk.isEnabled = !running
         binding.btnPickRoverFile.isEnabled = !running
-        binding.btnPickBaseFile.isEnabled = !running && !downloading
-        binding.btnDownloadBaseFile.isEnabled = !running && !downloading
+        binding.btnChooseBase.isEnabled = !running && !downloading
         binding.btnPickNavFile.isEnabled = !running
         binding.btnClearNavFile.isEnabled = !running
         binding.btnCancelPpk.visibility = if (running) View.VISIBLE else View.GONE

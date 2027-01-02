@@ -95,6 +95,7 @@
     <string name="ppk_rover_section">1. Rover-fil (din logg)</string>
     <string name="ppk_btn_pick_rover">Välj rover-fil (.ubx / .rnx)</string>
     <string name="ppk_base_section">2. Basstation (RINEX)</string>
+    <string name="ppk_btn_choose_base">Välj basstation / basfil</string>
     <string name="ppk_btn_pick_base">Välj basfil (.crx / .rnx / .gz / .zip)</string>
     <string name="ppk_btn_pick_nav">Välj navigationsfil (valfri)</string>
     <string name="ppk_btn_clear">Rensa</string>
