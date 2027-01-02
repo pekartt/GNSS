@@ -43,12 +43,15 @@ data class RinexDownloadResult(
 object RinexBaseDownloader {
 
     const val BKG_EUREF_OBS_BASE = "https://igs.bkg.bund.de/root_ftp/EUREF/obs"
+    const val BKG_IGS_OBS_BASE = "https://igs.bkg.bund.de/root_ftp/IGS/obs"
     const val SWEPOS_SFTP_HOST = "swepos-open.lantmateriet.se"
     const val SWEPOS_SFTP_PORT = 22
 
     private const val CONNECT_TIMEOUT_MS = 15_000
-    private const val READ_TIMEOUT_MS = 30_000
+    private const val READ_TIMEOUT_MS = 45_000
+    private const val MAX_HTTP_ATTEMPTS = 3
     private const val MAX_CACHED_FILES = 20
+    private const val HTTP_USER_AGENT = "Mozilla/5.0 (compatible; GnssNtripApp/1.31)"
 
     private val REGEX_YYYYMMDD = Regex("""(?:^|[^0-9])(20\d{2})(0[1-9]|1[0-2])(0[1-9]|[12]\d|3[01])(?:[^0-9]|$)""")
     private val REGEX_YYYY_MM_DD = Regex("""(20\d{2})-(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])""")
@@ -309,88 +312,169 @@ object RinexBaseDownloader {
         }
     }
 
+    internal fun buildDirectProbeNames(station9: String, year: Int, doy: Int): List<String> {
+        val q = station9.trim().uppercase(Locale.US)
+        val doy3 = String.format(Locale.US, "%03d", doy)
+        return listOf(
+            "${q}_R_${year}${doy3}0000_01D_30S_MO.crx.gz",
+            "${q}_S_${year}${doy3}0000_01D_30S_MO.crx.gz",
+            "${q}_R_${year}${doy3}0000_01D_30S_MO.rnx.gz",
+            "${q}_S_${year}${doy3}0000_01D_30S_MO.rnx.gz"
+        )
+    }
+
+    private fun openCleanHttpConnection(urlStr: String, method: String): HttpURLConnection {
+        return (URL(urlStr).openConnection() as HttpURLConnection).apply {
+            requestMethod = method
+            connectTimeout = CONNECT_TIMEOUT_MS
+            readTimeout = READ_TIMEOUT_MS
+            instanceFollowRedirects = true
+            useCaches = false
+            // Förhindrar "unexpected end of stream" från Androids OkHttp keep-alive-pool mot BKG
+            setRequestProperty("Connection", "close")
+            setRequestProperty("Accept-Encoding", "identity")
+            setRequestProperty("User-Agent", HTTP_USER_AGENT)
+        }
+    }
+
+    private suspend fun <T> withHttpRetry(block: suspend () -> T): T {
+        var lastError: Exception? = null
+        for (attempt in 1..MAX_HTTP_ATTEMPTS) {
+            currentCoroutineContext().ensureActive()
+            try {
+                return block()
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (e: java.io.IOException) {
+                lastError = e
+                if (attempt < MAX_HTTP_ATTEMPTS) {
+                    kotlinx.coroutines.delay(500L * attempt)
+                }
+            }
+        }
+        throw lastError ?: java.io.IOException("Nätverksfel vid kontakt med servern.")
+    }
+
     private suspend fun findBkgCandidates(
         stationQuery: String,
         dateUtc: LocalDate
     ): List<RinexRemoteCandidate> {
         val year = dateUtc.year
         val doy = dateUtc.dayOfYear
-        val dirUrl = buildBkgDirectoryUrl(year, doy)
+        val doy3 = String.format(Locale.US, "%03d", doy)
+        val eurefDirUrl = buildBkgDirectoryUrl(year, doy)
+        val igsDirUrl = "$BKG_IGS_OBS_BASE/$year/$doy3/"
 
-        val conn = (URL(dirUrl).openConnection() as HttpURLConnection).apply {
-            requestMethod = "GET"
-            connectTimeout = CONNECT_TIMEOUT_MS
-            readTimeout = READ_TIMEOUT_MS
-            instanceFollowRedirects = true
-            setRequestProperty("User-Agent", "GnssNtripApp/1.30")
-        }
-
-        val links: List<String> = try {
-            val code = conn.responseCode
-            if (code == HttpURLConnection.HTTP_NOT_FOUND) {
-                return emptyList()
-            }
-            if (code !in 200..299) {
-                error("EUREF/BKG svarade HTTP $code för $dirUrl")
-            }
-            val html = conn.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
-            parseHtmlDirectoryLinks(html)
-        } finally {
-            conn.disconnect()
-        }
-
-        currentCoroutineContext().ensureActive()
-        val ranked = filterAndRankCandidates(
-            fileNames = links,
-            stationQuery = stationQuery,
-            year = year,
-            doy = doy,
-            source = RinexDownloadSource.EUREF_BKG,
-            remotePrefix = dirUrl
-        )
-        if (ranked.isNotEmpty()) return ranked
-
-        // Direkt-fallback om servern inte listade filen i HTML men stationen är 9 tecken
+        // 1. Snabb och stabil väg för 9-teckens stationsnamn (t.ex. XXXX00SWE):
+        //    Prova direkt mot filens exakta URL utan att hämta den stora katalogsidan (tusentals filer).
         val q = stationQuery.trim().uppercase(Locale.US)
         if (q.length == 9) {
-            val doy3 = String.format(Locale.US, "%03d", doy)
-            val probeNames = listOf(
-                "${q}_R_${year}${doy3}0000_01D_30S_MO.crx.gz",
-                "${q}_S_${year}${doy3}0000_01D_30S_MO.crx.gz",
-                "${q}_R_${year}${doy3}0000_01D_30S_MO.rnx.gz"
-            )
-            for (name in probeNames) {
-                currentCoroutineContext().ensureActive()
-                val probeUrl = "$dirUrl$name"
-                val size = probeHttpHead(probeUrl)
-                if (size != null) {
-                    return listOf(
-                        RinexRemoteCandidate(
-                            fileName = name,
-                            remotePathOrUrl = probeUrl,
-                            source = RinexDownloadSource.EUREF_BKG,
-                            isExactStationMatch = true,
-                            sizeBytes = size
+            val probeNames = buildDirectProbeNames(q, year, doy)
+            for (baseDir in listOf(eurefDirUrl, igsDirUrl)) {
+                for (name in probeNames) {
+                    currentCoroutineContext().ensureActive()
+                    val probeUrl = "$baseDir$name"
+                    val size = probeFileExists(probeUrl)
+                    if (size != null) {
+                        return listOf(
+                            RinexRemoteCandidate(
+                                fileName = name,
+                                remotePathOrUrl = probeUrl,
+                                source = RinexDownloadSource.EUREF_BKG,
+                                isExactStationMatch = true,
+                                sizeBytes = size
+                            )
                         )
-                    )
+                    }
                 }
             }
+        }
+
+        // 2. Kataloglistning som fallback (t.ex. vid 4-teckens stationskod som "ONSA" eller annat filnamnsmönster)
+        var lastDirError: Exception? = null
+        for (dirUrl in listOf(eurefDirUrl, igsDirUrl)) {
+            currentCoroutineContext().ensureActive()
+            try {
+                val links = withHttpRetry { fetchHtmlDirectoryLinks(dirUrl) }
+                if (links.isEmpty()) continue
+                val ranked = filterAndRankCandidates(
+                    fileNames = links,
+                    stationQuery = stationQuery,
+                    year = year,
+                    doy = doy,
+                    source = RinexDownloadSource.EUREF_BKG,
+                    remotePrefix = dirUrl
+                )
+                if (ranked.isNotEmpty()) return ranked
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (e: Exception) {
+                lastDirError = e
+            }
+        }
+
+        if (lastDirError != null) {
+            throw lastDirError
         }
         return emptyList()
     }
 
-    private fun probeHttpHead(urlStr: String): Long? {
-        val conn = (URL(urlStr).openConnection() as HttpURLConnection).apply {
-            requestMethod = "HEAD"
-            connectTimeout = CONNECT_TIMEOUT_MS
-            readTimeout = READ_TIMEOUT_MS
-            instanceFollowRedirects = true
-            setRequestProperty("User-Agent", "GnssNtripApp/1.30")
-        }
+    private fun fetchHtmlDirectoryLinks(dirUrl: String): List<String> {
+        val conn = openCleanHttpConnection(dirUrl, "GET")
         return try {
-            if (conn.responseCode in 200..299) conn.contentLengthLong else null
+            val code = conn.responseCode
+            if (code == HttpURLConnection.HTTP_NOT_FOUND) {
+                emptyList()
+            } else if (code !in 200..299) {
+                error("EUREF/BKG svarade HTTP $code för $dirUrl")
+            } else {
+                val html = conn.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
+                parseHtmlDirectoryLinks(html)
+            }
+        } finally {
+            conn.disconnect()
+        }
+    }
+
+    /**
+     * Kontrollerar om en exakt fil-URL finns på servern via HEAD (med fallback till Range-GET vid HTTP 405).
+     * Returnerar filstorlek i bytes (>= -1) om den finns, annars null.
+     */
+    private suspend fun probeFileExists(urlStr: String): Long? {
+        return try {
+            withHttpRetry {
+                val conn = openCleanHttpConnection(urlStr, "HEAD")
+                try {
+                    when (val code = conn.responseCode) {
+                        in 200..299 -> conn.contentLengthLong
+                        HttpURLConnection.HTTP_NOT_FOUND, HttpURLConnection.HTTP_GONE -> null
+                        HttpURLConnection.HTTP_BAD_METHOD -> probeFileExistsRangeGet(urlStr)
+                        else -> null
+                    }
+                } finally {
+                    conn.disconnect()
+                }
+            }
+        } catch (ce: CancellationException) {
+            throw ce
         } catch (_: Exception) {
             null
+        }
+    }
+
+    private fun probeFileExistsRangeGet(urlStr: String): Long? {
+        val conn = openCleanHttpConnection(urlStr, "GET").apply {
+            setRequestProperty("Range", "bytes=0-0")
+        }
+        return try {
+            val code = conn.responseCode
+            if (code in 200..299 || code == HttpURLConnection.HTTP_PARTIAL) {
+                val cr = conn.getHeaderField("Content-Range")
+                val totalFromRange = cr?.substringAfter('/', "")?.trim()?.toLongOrNull()
+                totalFromRange ?: conn.contentLengthLong
+            } else {
+                null
+            }
         } finally {
             conn.disconnect()
         }
@@ -401,35 +485,31 @@ object RinexBaseDownloader {
         destFile: File,
         onProgress: (downloadedBytes: Long, totalBytes: Long) -> Unit
     ) {
-        val conn = (URL(urlStr).openConnection() as HttpURLConnection).apply {
-            requestMethod = "GET"
-            connectTimeout = CONNECT_TIMEOUT_MS
-            readTimeout = READ_TIMEOUT_MS
-            instanceFollowRedirects = true
-            setRequestProperty("User-Agent", "GnssNtripApp/1.30")
-        }
-        try {
-            val code = conn.responseCode
-            if (code !in 200..299) {
-                error("Kunde inte ladda ner fil (HTTP $code).")
-            }
-            val total = conn.contentLengthLong
-            val buf = ByteArray(32 * 1024)
-            var downloaded = 0L
-            conn.inputStream.use { input ->
-                BufferedOutputStream(FileOutputStream(destFile)).use { out ->
-                    while (true) {
-                        currentCoroutineContext().ensureActive()
-                        val n = input.read(buf)
-                        if (n <= 0) break
-                        out.write(buf, 0, n)
-                        downloaded += n
-                        onProgress(downloaded, total)
+        withHttpRetry {
+            val conn = openCleanHttpConnection(urlStr, "GET")
+            try {
+                val code = conn.responseCode
+                if (code !in 200..299) {
+                    error("Kunde inte ladda ner fil (HTTP $code).")
+                }
+                val total = conn.contentLengthLong
+                val buf = ByteArray(32 * 1024)
+                var downloaded = 0L
+                conn.inputStream.use { input ->
+                    BufferedOutputStream(FileOutputStream(destFile)).use { out ->
+                        while (true) {
+                            currentCoroutineContext().ensureActive()
+                            val n = input.read(buf)
+                            if (n <= 0) break
+                            out.write(buf, 0, n)
+                            downloaded += n
+                            onProgress(downloaded, total)
+                        }
                     }
                 }
+            } finally {
+                conn.disconnect()
             }
-        } finally {
-            conn.disconnect()
         }
     }
 

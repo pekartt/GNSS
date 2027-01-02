@@ -1620,6 +1620,12 @@ class GnssGeodesyTests {
         assertNull(
             com.gnss.ntrip.ppk.RinexBaseDownloader.resolveSweposCredentials(emptySwepos, ntripEuref)
         )
+
+        // 6. Direktprober för 9-teckens station (slipper ladda ner jättestor katalog-HTML)
+        val probes = com.gnss.ntrip.ppk.RinexBaseDownloader.buildDirectProbeNames("ONSA00SWE", 2026, 364)
+        assertEquals("ONSA00SWE_R_20263640000_01D_30S_MO.crx.gz", probes[0])
+        assertEquals("ONSA00SWE_S_20263640000_01D_30S_MO.crx.gz", probes[1])
+        assertEquals("ONSA00SWE_R_20263640000_01D_30S_MO.rnx.gz", probes[2])
     }
 }
 
