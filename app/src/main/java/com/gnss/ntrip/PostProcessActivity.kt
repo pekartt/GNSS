@@ -1,0 +1,625 @@
+package com.gnss.ntrip
+
+import android.net.Uri
+import android.os.Bundle
+import android.provider.OpenableColumns
+import android.view.View
+import android.widget.ArrayAdapter
+import android.widget.Toast
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.appcompat.app.AppCompatActivity
+import androidx.lifecycle.lifecycleScope
+import com.gnss.ntrip.data.PositionCsvExporter
+import com.gnss.ntrip.data.SettingsRepository
+import com.gnss.ntrip.data.UbxRawLogger
+import com.gnss.ntrip.databinding.ActivityPostProcessBinding
+import com.gnss.ntrip.geodesy.AntennaPcoCatalog
+import com.gnss.ntrip.geodesy.Swen17GeoidModel
+import com.gnss.ntrip.gnss.AveragedPosition
+import com.gnss.ntrip.ppk.PpkConfig
+import com.gnss.ntrip.ppk.PpkEngine
+import com.gnss.ntrip.ppk.PpkFilterType
+import com.gnss.ntrip.ppk.PpkNativeTools
+import com.gnss.ntrip.ppk.PpkResult
+import com.gnss.ntrip.ppk.RinexCoordFrameHint
+import com.gnss.ntrip.ppk.RinexHeaderInfo
+import com.gnss.ntrip.ppk.RinexHeaderParser
+import com.google.android.material.dialog.MaterialAlertDialogBuilder
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.io.BufferedOutputStream
+import java.io.File
+import java.io.FileOutputStream
+import java.util.Locale
+
+class PostProcessActivity : AppCompatActivity() {
+
+    private lateinit var binding: ActivityPostProcessBinding
+    private lateinit var settingsRepository: SettingsRepository
+
+    @Volatile
+    private var geoidModel: Swen17GeoidModel? = null
+
+    @Volatile
+    private var antennaPcoCatalog: AntennaPcoCatalog? = null
+
+    private var roverUri: Uri? = null
+    private var roverDisplayName: String = ""
+    private var baseUri: Uri? = null
+    private var baseDisplayName: String = ""
+    private var baseHeaderPreview: RinexHeaderInfo? = null
+    private var navUri: Uri? = null
+    private var navDisplayName: String? = null
+
+    private var ppkJob: Job? = null
+    private var lastResult: PpkResult? = null
+
+    private val filterTypes = PpkFilterType.values().toList()
+    private val elMaskOptions = listOf(10, 15, 20, 25, 30)
+    private val snrMaskOptions = listOf(0, 25, 30, 35, 40)
+
+    private val pickRoverLauncher = registerForActivityResult(
+        ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri != null) {
+            roverUri = uri
+            val (name, size) = queryDisplayNameAndSize(uri)
+            roverDisplayName = name
+            val sizePart = if (size >= 0L) " (${UbxRawLogger.formatByteCount(size)})" else ""
+            binding.tvRoverFileInfo.text = "Vald: $name$sizePart"
+            binding.tvRoverFileInfo.setTextColor(getColor(R.color.status_ok))
+        }
+    }
+
+    private val pickBaseLauncher = registerForActivityResult(
+        ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri != null) {
+            baseUri = uri
+            val (name, size) = queryDisplayNameAndSize(uri)
+            baseDisplayName = name
+            val sizePart = if (size >= 0L) " (${UbxRawLogger.formatByteCount(size)})" else ""
+            binding.tvBaseFileInfo.text = "Vald: $name$sizePart"
+            binding.tvBaseFileInfo.setTextColor(getColor(R.color.status_ok))
+            inspectBaseHeaderAsync(uri, name)
+        }
+    }
+
+    private val pickNavLauncher = registerForActivityResult(
+        ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri != null) {
+            navUri = uri
+            val (name, size) = queryDisplayNameAndSize(uri)
+            navDisplayName = name
+            val sizePart = if (size >= 0L) " (${UbxRawLogger.formatByteCount(size)})" else ""
+            binding.tvNavFileInfo.text = "Vald navigationsfil: $name$sizePart"
+            binding.tvNavFileInfo.setTextColor(getColor(R.color.status_ok))
+            binding.btnClearNavFile.visibility = View.VISIBLE
+        }
+    }
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        binding = ActivityPostProcessBinding.inflate(layoutInflater)
+        setContentView(binding.root)
+
+        settingsRepository = SettingsRepository(this)
+        requestedOrientation = settingsRepository.loadScreenOrientation().activityInfoMode
+
+        setupControls()
+        loadReferenceModelsAsync()
+    }
+
+    private fun setupControls() {
+        // Förifyll egen antennhöjd och bas-PCO från appens inställningar
+        binding.etPpkRoverHeight.setText(settingsRepository.loadRoverAntennaHeightRaw())
+        binding.cbPpkApplyBasePco.isChecked = settingsRepository.load().applyBaseAntennaPco
+
+        // Filterläge
+        binding.spinnerPpkFilter.adapter = ArrayAdapter(
+            this,
+            android.R.layout.simple_spinner_item,
+            filterTypes.map { it.label }
+        ).apply {
+            setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item)
+        }
+        binding.spinnerPpkFilter.setSelection(0) // Combined
+
+        // Elevationsmask
+        binding.spinnerPpkElMask.adapter = ArrayAdapter(
+            this,
+            android.R.layout.simple_spinner_item,
+            elMaskOptions.map { "$it°" }
+        ).apply {
+            setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item)
+        }
+        binding.spinnerPpkElMask.setSelection(elMaskOptions.indexOf(15).coerceAtLeast(0))
+
+        // SNR-mask
+        binding.spinnerPpkSnrMask.adapter = ArrayAdapter(
+            this,
+            android.R.layout.simple_spinner_item,
+            snrMaskOptions.map { if (it == 0) "Av (0 dBHz)" else "$it dBHz" }
+        ).apply {
+            setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item)
+        }
+        binding.spinnerPpkSnrMask.setSelection(0) // Av (0 dBHz)
+
+        val backAction: () -> Unit = { handleNavigateBack() }
+        binding.btnBackTop.setOnClickListener { backAction() }
+        binding.btnBackBottom.setOnClickListener { backAction() }
+
+        binding.btnPickRoverFile.setOnClickListener {
+            pickRoverLauncher.launch(arrayOf("*/*"))
+        }
+        binding.btnPickBaseFile.setOnClickListener {
+            pickBaseLauncher.launch(arrayOf("*/*"))
+        }
+        binding.btnPickNavFile.setOnClickListener {
+            pickNavLauncher.launch(arrayOf("*/*"))
+        }
+        binding.btnClearNavFile.setOnClickListener {
+            navUri = null
+            navDisplayName = null
+            binding.tvNavFileInfo.text =
+                "Automatisk från .ubx (SFRBX). Välj endast separat MN/.nav-fil om roverfilen saknar navigationsdata."
+            binding.tvNavFileInfo.setTextColor(getColor(R.color.text_secondary))
+            binding.btnClearNavFile.visibility = View.GONE
+        }
+
+        binding.cbPpkApplyBasePco.setOnCheckedChangeListener { _, _ ->
+            updateBaseMetadataUi()
+        }
+
+        binding.btnRunPpk.setOnClickListener {
+            startPostProcessing()
+        }
+        binding.btnCancelPpk.setOnClickListener {
+            ppkJob?.cancel()
+        }
+        binding.btnSavePpkCsv.setOnClickListener {
+            savePpkResultToCsv()
+        }
+    }
+
+    private fun handleNavigateBack() {
+        if (ppkJob?.isActive == true) {
+            MaterialAlertDialogBuilder(this)
+                .setTitle("Avbryt efterberäkning?")
+                .setMessage("En efterberäkning pågår. Vill du avbryta den och gå tillbaka till mätvyn?")
+                .setPositiveButton("Avbryt & gå tillbaka") { _, _ ->
+                    ppkJob?.cancel()
+                    finish()
+                }
+                .setNegativeButton(R.string.btn_cancel, null)
+                .show()
+        } else {
+            finish()
+        }
+    }
+
+    @Deprecated("Deprecated in Java")
+    override fun onBackPressed() {
+        handleNavigateBack()
+    }
+
+    private fun loadReferenceModelsAsync() {
+        lifecycleScope.launch(Dispatchers.IO) {
+            geoidModel = runCatching { Swen17GeoidModel.loadFromAssets(applicationContext) }.getOrNull()
+            antennaPcoCatalog = runCatching { AntennaPcoCatalog.loadFromAssets(applicationContext) }.getOrNull()
+            withContext(Dispatchers.Main) {
+                if (baseHeaderPreview != null) {
+                    updateBaseMetadataUi()
+                }
+            }
+        }
+    }
+
+    private fun inspectBaseHeaderAsync(uri: Uri, displayName: String) {
+        binding.tvBaseMetadataInfo.visibility = View.VISIBLE
+        binding.tvBaseMetadataInfo.text = "Läser RINEX-huvud…"
+        binding.tvBaseMetadataInfo.setTextColor(getColor(R.color.status_idle))
+
+        lifecycleScope.launch(Dispatchers.IO) {
+            val preview = runCatching {
+                val lower = displayName.lowercase(Locale.US)
+                if (lower.endsWith(".zip")) {
+                    null
+                } else {
+                    contentResolver.openInputStream(uri)?.use { stream ->
+                        val temp = File(cacheDir, "base_header_preview.tmp")
+                        BufferedOutputStream(FileOutputStream(temp)).use { out ->
+                            val buf = ByteArray(16 * 1024)
+                            var copied = 0
+                            while (copied < 256 * 1024) {
+                                val r = stream.read(buf)
+                                if (r <= 0) break
+                                out.write(buf, 0, r)
+                                copied += r
+                            }
+                        }
+                        try {
+                            RinexHeaderParser.parseFile(temp)
+                        } finally {
+                            temp.delete()
+                        }
+                    }
+                }
+            }.getOrNull()
+
+            withContext(Dispatchers.Main) {
+                baseHeaderPreview = preview
+                if (preview != null) {
+                    if (preview.coordFrameHint == RinexCoordFrameHint.ITRF_IGS) {
+                        binding.cbPpkBaseSweref99.isChecked = false
+                    } else if (preview.coordFrameHint == RinexCoordFrameHint.SWEREF99_ETRS89) {
+                        binding.cbPpkBaseSweref99.isChecked = true
+                    }
+                }
+                updateBaseMetadataUi()
+            }
+        }
+    }
+
+    private fun updateBaseMetadataUi() {
+        val header = baseHeaderPreview
+        if (header == null) {
+            if (baseUri != null && baseDisplayName.lowercase(Locale.US).endsWith(".zip")) {
+                binding.tvBaseMetadataInfo.visibility = View.VISIBLE
+                binding.tvBaseMetadataInfo.text = "ZIP-arkiv packas upp och läses vid beräkning."
+                binding.tvBaseMetadataInfo.setTextColor(getColor(R.color.text_secondary))
+            } else {
+                binding.tvBaseMetadataInfo.visibility = View.GONE
+            }
+            return
+        }
+
+        val sb = StringBuilder()
+        if (!header.markerName.isNullOrBlank()) {
+            sb.append("Station: ${header.markerName}")
+            if (header.isCompactRinex) sb.append(" (Compact RINEX .crx)")
+            sb.append("\n")
+        } else if (header.isCompactRinex) {
+            sb.append("Format: Compact RINEX (.crx – packas upp automatiskt)\n")
+        }
+
+        val ant = header.antennaType
+        if (!ant.isNullOrBlank()) {
+            val match = antennaPcoCatalog?.lookup(ant)
+            val deltaStr = String.format(Locale.US, "%.3f m", header.antennaDeltaH).replace('.', ',')
+            val pcoText = when {
+                match == null -> "okänd i EPN20"
+                match.entry.isZeroAntenna -> "0,0 cm"
+                binding.cbPpkApplyBasePco.isChecked -> {
+                    val fb = if (match.usedNoneRadomeFallback) ", NONE" else ""
+                    String.format(Locale.US, "%+.1f cm (aktiv$fb)", match.entry.upMeters * 100.0).replace('.', ',')
+                }
+                else -> String.format(Locale.US, "%+.1f cm (avstängd)", match.entry.upMeters * 100.0).replace('.', ',')
+            }
+            sb.append("Basantenn: $ant\nDELTA H: $deltaStr • PCO: $pcoText")
+        } else {
+            val deltaStr = String.format(Locale.US, "%.3f m", header.antennaDeltaH).replace('.', ',')
+            sb.append("Basantenn: ej angiven i header • DELTA H: $deltaStr")
+        }
+
+        if (header.coordFrameHint != RinexCoordFrameHint.UNKNOWN) {
+            sb.append("\nReferenssystem i header: ${header.coordFrameHint.label}")
+        }
+        if (header.approxPositionXyz == null) {
+            sb.append("\nVarning: Saknar APPROX POSITION XYZ i header!")
+        }
+
+        binding.tvBaseMetadataInfo.visibility = View.VISIBLE
+        binding.tvBaseMetadataInfo.text = sb.toString()
+        binding.tvBaseMetadataInfo.setTextColor(
+            getColor(
+                if (header.approxPositionXyz == null || header.coordFrameHint == RinexCoordFrameHint.ITRF_IGS) {
+                    R.color.status_warn
+                } else {
+                    R.color.text_secondary
+                }
+            )
+        )
+    }
+
+    private fun startPostProcessing() {
+        val rUri = roverUri
+        val bUri = baseUri
+        if (rUri == null) {
+            Toast.makeText(this, "Välj din rover-fil (.ubx eller .rnx) först.", Toast.LENGTH_LONG).show()
+            return
+        }
+        if (bUri == null) {
+            Toast.makeText(this, "Välj basstationens RINEX-fil (.crx/.rnx/.gz) först.", Toast.LENGTH_LONG).show()
+            return
+        }
+
+        val roverHeightRaw = binding.etPpkRoverHeight.text?.toString().orEmpty().trim()
+        val roverHeightM = SettingsRepository.parseAntennaHeightMeters(roverHeightRaw)
+        if (roverHeightM == null) {
+            binding.etPpkRoverHeight.error = "Ange giltig höjd i meter (≥ 0) eller lämna tomt"
+            return
+        }
+        binding.etPpkRoverHeight.error = null
+
+        val useGps = binding.cbSysGps.isChecked
+        val useGlo = binding.cbSysGlo.isChecked
+        val useGal = binding.cbSysGal.isChecked
+        val useBds = binding.cbSysBds.isChecked
+        if (!useGps && !useGlo && !useGal && !useBds) {
+            Toast.makeText(this, "Välj minst ett satellitsystem.", Toast.LENGTH_SHORT).show()
+            return
+        }
+
+        val filterType = filterTypes.getOrNull(binding.spinnerPpkFilter.selectedItemPosition)
+            ?: PpkFilterType.COMBINED
+        val elMask = elMaskOptions.getOrNull(binding.spinnerPpkElMask.selectedItemPosition) ?: 15
+        val snrMask = snrMaskOptions.getOrNull(binding.spinnerPpkSnrMask.selectedItemPosition) ?: 0
+        val applyBasePco = binding.cbPpkApplyBasePco.isChecked
+        val baseSweref99 = binding.cbPpkBaseSweref99.isChecked
+        val nUri = navUri
+        val nName = navDisplayName
+
+        setRunningUi(true, "Kopierar valda filer till arbetsmapp…")
+        binding.cardPpkResult.visibility = View.GONE
+        lastResult = null
+
+        ppkJob?.cancel()
+        ppkJob = lifecycleScope.launch {
+            val workDir = File(cacheDir, "ppk_work_${System.currentTimeMillis()}")
+            try {
+                val result = withContext(Dispatchers.IO) {
+                    workDir.mkdirs()
+                    val roverLocal = copyUriToFile(rUri, File(workDir, "in_rover_${sanitizeName(roverDisplayName)}"))
+                    val baseLocal = copyUriToFile(bUri, File(workDir, "in_base_${sanitizeName(baseDisplayName)}"))
+                    val navLocal = if (nUri != null) {
+                        copyUriToFile(nUri, File(workDir, "in_nav_${sanitizeName(nName ?: "nav.rnx")}"))
+                    } else {
+                        null
+                    }
+
+                    val geoid = geoidModel ?: runCatching {
+                        Swen17GeoidModel.loadFromAssets(applicationContext)
+                    }.getOrNull().also { geoidModel = it }
+
+                    val catalog = antennaPcoCatalog ?: runCatching {
+                        AntennaPcoCatalog.loadFromAssets(applicationContext)
+                    }.getOrNull().also { antennaPcoCatalog = it }
+
+                    val config = PpkConfig(
+                        roverFile = roverLocal,
+                        roverDisplayName = roverDisplayName,
+                        baseFile = baseLocal,
+                        baseDisplayName = baseDisplayName,
+                        navFile = navLocal,
+                        navDisplayName = nName,
+                        roverAntennaHeightM = roverHeightM,
+                        applyBaseAntennaPco = applyBasePco,
+                        baseCoordinatesAreSweref99 = baseSweref99,
+                        filterType = filterType,
+                        elevationMaskDeg = elMask,
+                        snrMaskDbHz = snrMask,
+                        useGps = useGps,
+                        useGlonass = useGlo,
+                        useGalileo = useGal,
+                        useBeidou = useBds
+                    )
+
+                    PpkEngine.runStaticPpk(
+                        tools = PpkNativeTools.fromContext(applicationContext),
+                        workDir = workDir,
+                        config = config,
+                        geoidModel = geoid,
+                        pcoCatalog = catalog,
+                        onProgress = { msg ->
+                            runOnUiThread {
+                                if (!isDestroyed && !isFinishing) {
+                                    binding.tvPpkProgress.text = msg
+                                }
+                            }
+                        }
+                    )
+                }
+
+                lastResult = result
+                setRunningUi(false, null)
+                displayPpkResult(result)
+            } catch (_: CancellationException) {
+                setRunningUi(false, "Efterberäkningen avbröts.")
+            } catch (e: Exception) {
+                setRunningUi(false, "Fel: ${e.message ?: e.javaClass.simpleName}")
+                Toast.makeText(
+                    this@PostProcessActivity,
+                    "Efterberäkning misslyckades: ${e.message ?: "okänt fel"}",
+                    Toast.LENGTH_LONG
+                ).show()
+            } finally {
+                runCatching { workDir.deleteRecursively() }
+            }
+        }
+    }
+
+    private fun setRunningUi(running: Boolean, statusMessage: String?) {
+        binding.btnRunPpk.isEnabled = !running
+        binding.btnPickRoverFile.isEnabled = !running
+        binding.btnPickBaseFile.isEnabled = !running
+        binding.btnPickNavFile.isEnabled = !running
+        binding.btnClearNavFile.isEnabled = !running
+        binding.btnCancelPpk.visibility = if (running) View.VISIBLE else View.GONE
+        binding.progressPpk.visibility = if (running) View.VISIBLE else View.GONE
+
+        if (!statusMessage.isNullOrBlank()) {
+            binding.tvPpkProgress.visibility = View.VISIBLE
+            binding.tvPpkProgress.text = statusMessage
+            binding.tvPpkProgress.setTextColor(
+                getColor(if (statusMessage.startsWith("Fel:")) R.color.danger else R.color.text_secondary)
+            )
+        } else if (!running) {
+            binding.tvPpkProgress.visibility = View.GONE
+        }
+    }
+
+    private fun displayPpkResult(res: PpkResult) {
+        val pos = res.sweref99Position
+        val best = res.posSummary.bestEpoch
+        val sum = res.posSummary
+
+        binding.etPpkNorthing.setText(String.format(Locale.US, "%.3f m", pos.northing))
+        binding.etPpkEasting.setText(String.format(Locale.US, "%.3f m", pos.easting))
+        binding.etPpkHeight.setText(String.format(Locale.US, "%.3f m", pos.rh2000Height))
+
+        val geoidLine = if (pos.geoidUndulation != null) {
+            String.format(
+                Locale.US,
+                "Geoid: SWEN17_RH2000 (N = %.3f m) • Ellipsoid: %.3f m",
+                pos.geoidUndulation,
+                pos.ellipsoidalHeight
+            )
+        } else {
+            String.format(Locale.US, "Geoid: Utanför SWEN17 (visar ellipsoidhöjd %.3f m)", pos.ellipsoidalHeight)
+        }
+
+        val pcoCm = String.format(Locale.US, "%+.1f cm", res.appliedBasePcoUpM * 100.0).replace('.', ',')
+        val antDesc = res.baseHeader.antennaType ?: "ej angiven"
+        val roverHeightStr = if (res.appliedRoverHeightM > 0.0) {
+            String.format(Locale.US, "−%.3f m", res.appliedRoverHeightM).replace('.', ',')
+        } else {
+            "0,000 m (fascentrum)"
+        }
+        val datumStr = if (res.baseCoordinatesWereSweref99) "SWEREF 99 direkt" else "ITRF/WGS 84 → SWEREF 99"
+        val elapsedSec = res.elapsedMs / 1000.0
+
+        binding.tvPpkQualitySummary.text = buildString {
+            appendLine(
+                String.format(
+                    Locale.US,
+                    "Lösning: %s • %.1f %% Fix (%d / %d epoker)",
+                    best.qualityLabel(),
+                    sum.fixPercent,
+                    sum.fixEpochs,
+                    sum.totalEpochs
+                ).replace('.', ',')
+            )
+            appendLine(
+                String.format(
+                    Locale.US,
+                    "Satelliter: %d • Ratio: %.1f • Korr.ålder: %.1f s",
+                    best.numSatellites,
+                    best.ratio,
+                    best.ageSec
+                ).replace('.', ',')
+            )
+            appendLine(
+                String.format(
+                    Locale.US,
+                    "Formell std (N / E / U): %.1f / %.1f / %.1f mm",
+                    best.sdnM * 1000.0,
+                    best.sdeM * 1000.0,
+                    best.sduM * 1000.0
+                ).replace('.', ',')
+            )
+            appendLine(geoidLine)
+            appendLine("Basantenn: $antDesc • PCO: $pcoCm • DELTA H: ${String.format(Locale.US, "%.3f m", res.baseHeader.antennaDeltaH).replace('.', ',')}")
+            appendLine("Egen fashöjd: $roverHeightStr • Datum: $datumStr")
+            append(String.format(Locale.US, "Beräkningstid: %.1f s", elapsedSec).replace('.', ','))
+        }
+
+        binding.cardPpkResult.visibility = View.VISIBLE
+        binding.scrollPostProcess.post {
+            binding.scrollPostProcess.fullScroll(View.FOCUS_DOWN)
+        }
+    }
+
+    private fun savePpkResultToCsv() {
+        val res = lastResult ?: return
+        val pos = res.sweref99Position
+        val best = res.posSummary.bestEpoch
+        val meanEquivalent = AveragedPosition(
+            meanNorthing = pos.northing,
+            meanEasting = pos.easting,
+            meanHeightRh2000 = pos.rh2000Height,
+            sampleCount = res.posSummary.totalEpochs,
+            stdDevNorthing = best.sdnM,
+            stdDevEasting = best.sdeM,
+            stdDevHeight = best.sduM
+        )
+        val fixLabel = "PPK ${best.qualityLabel()}"
+
+        binding.btnSavePpkCsv.isEnabled = false
+        lifecycleScope.launch {
+            val saveRes = withContext(Dispatchers.IO) {
+                runCatching {
+                    PositionCsvExporter.saveMeanPosition(
+                        context = applicationContext,
+                        mean = meanEquivalent,
+                        fixLabel = fixLabel,
+                        hdop = null,
+                        vdop = null,
+                        pdop = null,
+                        gstHrmsM = null,
+                        gstVrmsM = null
+                    )
+                }
+            }
+            binding.btnSavePpkCsv.isEnabled = true
+
+            saveRes.onSuccess { saved ->
+                val verb = if (saved.appendedToExisting) "Lade till i" else "Skapade"
+                Toast.makeText(
+                    this@PostProcessActivity,
+                    "$verb ${saved.displayPath} (${saved.dateUtc} ${saved.timeUtc} UTC)",
+                    Toast.LENGTH_LONG
+                ).show()
+            }.onFailure { err ->
+                Toast.makeText(
+                    this@PostProcessActivity,
+                    "Kunde inte spara CSV: ${err.message ?: "okänt fel"}",
+                    Toast.LENGTH_LONG
+                ).show()
+            }
+        }
+    }
+
+    private fun copyUriToFile(uri: Uri, dest: File): File {
+        contentResolver.openInputStream(uri)?.use { input ->
+            BufferedOutputStream(FileOutputStream(dest)).use { out ->
+                input.copyTo(out, bufferSize = 32 * 1024)
+            }
+        } ?: error("Kunde inte läsa vald fil ($uri).")
+        return dest
+    }
+
+    private fun queryDisplayNameAndSize(uri: Uri): Pair<String, Long> {
+        var name = uri.lastPathSegment?.substringAfterLast('/') ?: "fil"
+        var size = -1L
+        runCatching {
+            contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE), null, null, null)
+                ?.use { cursor ->
+                    if (cursor.moveToFirst()) {
+                        val nameIdx = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                        if (nameIdx >= 0) {
+                            cursor.getString(nameIdx)?.takeIf { it.isNotBlank() }?.let { name = it }
+                        }
+                        val sizeIdx = cursor.getColumnIndex(OpenableColumns.SIZE)
+                        if (sizeIdx >= 0 && !cursor.isNull(sizeIdx)) {
+                            size = cursor.getLong(sizeIdx)
+                        }
+                    }
+                }
+        }
+        return Pair(name, size)
+    }
+
+    private fun sanitizeName(name: String): String {
+        return name.replace(Regex("[^A-Za-z0-9._-]"), "_").take(80).ifEmpty { "file" }
+    }
+
+    override fun onDestroy() {
+        ppkJob?.cancel()
+        super.onDestroy()
+    }
+}

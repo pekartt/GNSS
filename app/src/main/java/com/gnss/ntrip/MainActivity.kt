@@ -332,6 +332,10 @@ class MainActivity : AppCompatActivity() {
             toggleNtripConnection()
         }
 
+        binding.btnPostProcess.setOnClickListener {
+            startActivity(Intent(this, PostProcessActivity::class.java))
+        }
+
         binding.btnOrtofoto.setOnClickListener {
             requestManualOrtofotoUpdate()
         }

@@ -20,10 +20,22 @@ android {
         applicationId = "com.gnss.ntrip"
         minSdk = 26
         targetSdk = 34
-        versionCode = 28
-        versionName = "1.27"
+        versionCode = 29
+        versionName = "1.28"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
+    }
+
+    sourceSets {
+        getByName("main") {
+            jniLibs.srcDir(layout.buildDirectory.dir("generated/ppkJniLibs"))
+        }
+    }
+
+    packaging {
+        jniLibs {
+            useLegacyPackaging = true
+        }
     }
 
     signingConfigs {
@@ -64,6 +76,23 @@ android {
     testOptions {
         unitTests.isIncludeAndroidResources = true
     }
+}
+
+val buildNativePpkBinaries = tasks.register<Exec>("buildNativePpkBinaries") {
+    inputs.dir(file("src/main/cpp"))
+    inputs.file(file("build-native-ppk.sh"))
+    outputs.dir(layout.buildDirectory.dir("generated/ppkJniLibs"))
+    outputs.dir(layout.buildDirectory.dir("generated/ppkHostBin"))
+    commandLine(
+        "bash",
+        file("build-native-ppk.sh").absolutePath,
+        layout.buildDirectory.dir("generated/ppkJniLibs").get().asFile.absolutePath,
+        layout.buildDirectory.dir("generated/ppkHostBin").get().asFile.absolutePath
+    )
+}
+
+tasks.named("preBuild") {
+    dependsOn(buildNativePpkBinaries)
 }
 
 dependencies {

@@ -87,4 +87,19 @@
     <string name="btn_stop">Stoppa</string>
     <string name="dialog_reset_title">Nollställ medelvärde?</string>
     <string name="dialog_exit_title">Avsluta appen?</string>
+
+    <string name="btn_post_process">Efterberäkning</string>
+    <string name="ppk_title">Efterberäkning (Statisk PPK)</string>
+    <string name="ppk_subtitle">RTKLIB demo5 • SWEREF 99 TM • RH 2000 (SWEN17)</string>
+    <string name="btn_back">Tillbaka</string>
+    <string name="ppk_rover_section">1. Rover-fil (din logg)</string>
+    <string name="ppk_btn_pick_rover">Välj rover-fil (.ubx / .rnx)</string>
+    <string name="ppk_base_section">2. Basstation (RINEX)</string>
+    <string name="ppk_btn_pick_base">Välj basfil (.crx / .rnx / .gz / .zip)</string>
+    <string name="ppk_btn_pick_nav">Välj navigationsfil (valfri)</string>
+    <string name="ppk_btn_clear">Rensa</string>
+    <string name="ppk_settings_section">3. Beräkningsinställningar</string>
+    <string name="ppk_btn_run">Beräkna position</string>
+    <string name="ppk_result_section">Resultat (SWEREF 99 TM &amp; RH 2000)</string>
+    <string name="ppk_btn_save_csv">Spara resultat till CSV</string>
 </resources>

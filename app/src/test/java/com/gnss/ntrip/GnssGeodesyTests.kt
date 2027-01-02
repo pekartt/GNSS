@@ -1293,4 +1293,182 @@ class GnssGeodesyTests {
         assertTrue(tamperedDec.failed)
         assertEquals("", tamperedDec.plaintext)
     }
+
+    @Test
+    fun testRinexHeaderParserSweposCrinexAndGzip() {
+        val sweposHeader = listOf(
+            "     3.04           OBSERVATION DATA    M: Mixed            RINEX VERSION / TYPE",
+            "ONS000SWE                                                   MARKER NAME         ",
+            "  3370658.4870   711877.2240  5349786.9920                  APPROX POSITION XYZ ",
+            "12345               AOAD/M_T        OSOD                    ANT # / TYPE        ",
+            "        0.0030        0.0010       -0.0020                  ANTENNA: DELTA H/E/N",
+            "THE COORDINATES ARE GIVEN IN SWEREF 99 (ETRS 89)            COMMENT             ",
+            "                                                            END OF HEADER       "
+        ).joinToString("\n")
+
+        val info = com.gnss.ntrip.ppk.RinexHeaderParser.parseStream(
+            sweposHeader.byteInputStream(Charsets.ISO_8859_1)
+        )
+        assertEquals("3.04", info.rinexVersion)
+        assertEquals('O', info.fileTypeChar)
+        assertTrue(info.isObservationFile)
+        assertFalse(info.isCompactRinex)
+        assertEquals("ONS000SWE", info.markerName)
+        assertNotNull(info.approxPositionXyz)
+        assertEquals(3370658.4870, info.approxPositionXyz!!.x, 1e-4)
+        assertEquals(711877.2240, info.approxPositionXyz!!.y, 1e-4)
+        assertEquals(5349786.9920, info.approxPositionXyz!!.z, 1e-4)
+        assertEquals("AOAD/M_T OSOD", info.antennaType)
+        assertEquals(0.0030, info.antennaDeltaH, 1e-6)
+        assertEquals(0.0010, info.antennaDeltaE, 1e-6)
+        assertEquals(-0.0020, info.antennaDeltaN, 1e-6)
+        assertEquals(com.gnss.ntrip.ppk.RinexCoordFrameHint.SWEREF99_ETRS89, info.coordFrameHint)
+
+        // Compact RINEX (.crx) + ITRF-kommentar komprimerad med GZIP
+        val crxHeader = listOf(
+            "3.0                 COMPACT RINEX FORMAT                    CRINEX VERS   / TYPE",
+            "     3.04           OBSERVATION DATA    M: Mixed            RINEX VERSION / TYPE",
+            "IGS000XXX                                                   MARKER NAME         ",
+            "  3100000.0000  1000000.0000  5400000.0000                  APPROX POSITION XYZ ",
+            "COORDINATES IN ITRF2020 EPOCH 2026.5                        COMMENT             ",
+            "                                                            END OF HEADER       "
+        ).joinToString("\n")
+
+        val gzFile = File.createTempFile("rinex_test_", ".crx.gz")
+        try {
+            java.util.zip.GZIPOutputStream(java.io.FileOutputStream(gzFile)).use { gz ->
+                gz.write(crxHeader.toByteArray(Charsets.ISO_8859_1))
+            }
+            val gzInfo = com.gnss.ntrip.ppk.RinexHeaderParser.parseFile(gzFile)
+            assertTrue(gzInfo.isCompactRinex)
+            assertTrue(gzInfo.isObservationFile)
+            assertEquals("IGS000XXX", gzInfo.markerName)
+            assertEquals(com.gnss.ntrip.ppk.RinexCoordFrameHint.ITRF_IGS, gzInfo.coordFrameHint)
+        } finally {
+            gzFile.delete()
+        }
+    }
+
+    @Test
+    fun testPpkPosParserAndConfigBuilder() {
+        val posLines = listOf(
+            "% program   : RTKLIB ver.demo5 b34k",
+            "%  GPST                  latitude(deg) longitude(deg)  height(m)   Q  ns   sdn(m)   sde(m)   sdu(m)  sdne(m)  sdeu(m)  sdun(m) age(s)  ratio",
+            "2026/12/30 10:00:00.000   57.708900100   11.974600200   187.3900   2  20   0.0450   0.0320   0.0810   0.0010  -0.0020   0.0030   1.00    1.4",
+            "2026/12/30 10:00:01.000   57.708901000   11.974601000   187.3760   1  24   0.0012   0.0010   0.0021   0.0000   0.0000   0.0000   1.00   45.2",
+            "2026/12/30 10:00:02.000   57.708901234   11.974601567   187.3765   1  28   0.0002   0.0001   0.0004   0.0000  -0.0001  -0.0001   2.00  139.3",
+            "2026/12/30 10:00:03.000   57.708909999   11.974609999   187.4100   2  18   0.0500   0.0400   0.0900   0.0010   0.0010   0.0010   3.00    1.8"
+        )
+
+        val summary = com.gnss.ntrip.ppk.PpkPosParser.parseLines(posLines)
+        assertNotNull(summary)
+        assertEquals(4, summary!!.totalEpochs)
+        assertEquals(2, summary.fixEpochs)
+        assertEquals(2, summary.floatEpochs)
+        assertEquals(0, summary.singleEpochs)
+        assertEquals(50.0, summary.fixPercent, 1e-6)
+        // Ska välja sista Q=1 (Fix)-epoken och inte låta en senare Q=2 (Float) skriva över
+        assertEquals(1, summary.bestEpoch.quality)
+        assertEquals(28, summary.bestEpoch.numSatellites)
+        assertEquals(57.708901234, summary.bestEpoch.latitudeDeg, 1e-9)
+        assertEquals(11.974601567, summary.bestEpoch.longitudeDeg, 1e-9)
+        assertEquals(187.3765, summary.bestEpoch.ellipsoidalHeightM, 1e-6)
+        assertEquals(139.3, summary.bestEpoch.ratio, 1e-6)
+
+        // Kontrollera att RTKLIB-konfigurationen får rätt antennhöjder, PCO, filter och konstellationsmask
+        val cfg = com.gnss.ntrip.ppk.PpkConfig(
+            roverFile = File("dummy.ubx"),
+            roverDisplayName = "dummy.ubx",
+            baseFile = File("base.crx"),
+            baseDisplayName = "base.crx",
+            roverAntennaHeightM = 0.084,
+            applyBaseAntennaPco = true,
+            baseCoordinatesAreSweref99 = true,
+            filterType = com.gnss.ntrip.ppk.PpkFilterType.COMBINED,
+            elevationMaskDeg = 15,
+            snrMaskDbHz = 30,
+            useGps = true,
+            useGlonass = false,
+            useGalileo = true,
+            useBeidou = true
+        )
+        // GPS(1) + GAL(8) + BDS(32) = 41
+        assertEquals(41, cfg.navSysBitmask())
+
+        val rtkConf = com.gnss.ntrip.ppk.PpkEngine.buildRtklibConfig(
+            config = cfg,
+            baseX = 3370658.4870,
+            baseY = 711877.2240,
+            baseZ = 5349786.9920,
+            baseDelE = 0.0005,
+            baseDelN = -0.0002,
+            baseDelU = 0.0030 + 0.1061 // DELTA H + AOAD/M_T PCO
+        )
+        assertTrue(rtkConf.contains("pos1-posmode       =static"))
+        assertTrue(rtkConf.contains("pos1-soltype       =combined"))
+        assertTrue(rtkConf.contains("pos1-elmask        =15"))
+        assertTrue(rtkConf.contains("pos1-snrmask_r     =on"))
+        assertTrue(rtkConf.contains("pos1-snrmask_L1    =30,30,30,30,30,30,30,30,30"))
+        assertTrue(rtkConf.contains("pos1-navsys        =41"))
+        assertTrue(rtkConf.contains("ant1-antdelu       =0.0840"))
+        assertTrue(rtkConf.contains("ant2-antdelu       =0.1091"))
+        assertTrue(rtkConf.contains("ant2-anttype       =\n"))
+    }
+
+    @Test
+    fun testHostNativePpkBinariesCrx2RnxAndHelp() {
+        val hostBinDir = File("build/generated/ppkHostBin")
+        val crx2rnx = File(hostBinDir, "libcrx2rnx.so")
+        val convbin = File(hostBinDir, "libconvbin.so")
+        val rnx2rtkp = File(hostBinDir, "librnx2rtkp.so")
+
+        assertTrue("Host-binär saknas: ${crx2rnx.absolutePath}", crx2rnx.exists() && crx2rnx.canExecute())
+        assertTrue("Host-binär saknas: ${convbin.absolutePath}", convbin.exists() && convbin.canExecute())
+        assertTrue("Host-binär saknas: ${rnx2rtkp.absolutePath}", rnx2rtkp.exists() && rnx2rtkp.canExecute())
+
+        // 1. Verifiera att crx2rnx packar upp en riktig Compact RINEX 3.0-fil till standard RINEX
+        val tmpDir = File(System.getProperty("java.io.tmpdir"), "ppk_crx_test_${System.nanoTime()}")
+        tmpDir.mkdirs()
+        try {
+            val crxFile = File(tmpDir, "test_obs.crx")
+            val crxContent = listOf(
+                "3.0                 COMPACT RINEX FORMAT                    CRINEX VERS   / TYPE",
+                "RNX2CRX ver.4.0.7                       30-Dec-26 10:00     CRINEX PROG / DATE  ",
+                "     3.04           OBSERVATION DATA    G                   RINEX VERSION / TYPE",
+                "TEST00SWE                                                   MARKER NAME         ",
+                "  3370658.4870   711877.2240  5349786.9920                  APPROX POSITION XYZ ",
+                "G    1 C1C                                                  SYS / # / OBS TYPES ",
+                "                                                            END OF HEADER       ",
+                "> 2026 12 30 10 00  0.0000000  0  1      G01",
+                "&",
+                "0&21234567890"
+            ).joinToString("\n") + "\n"
+            crxFile.writeText(crxContent, Charsets.US_ASCII)
+
+            val proc = ProcessBuilder(crx2rnx.absolutePath, "-f", "-", crxFile.absolutePath)
+                .redirectErrorStream(true)
+                .start()
+            val outText = proc.inputStream.bufferedReader(Charsets.US_ASCII).readText()
+            val code = proc.waitFor()
+            assertEquals("crx2rnx misslyckades: $outText", 0, code)
+            assertTrue(outText.contains("RINEX VERSION / TYPE"))
+            assertTrue(outText.contains("3370658.4870"))
+            assertTrue(outText.contains("> 2026 12 30 10 00  0.0000000  0  1"))
+            assertTrue(outText.contains("G01  21234567.890"))
+
+            // 2. Verifiera att convbin och rnx2rtkp startar och svarar på -h
+            val convHelp = ProcessBuilder(convbin.absolutePath, "-h").redirectErrorStream(true).start()
+            val convOut = convHelp.inputStream.bufferedReader().readText()
+            convHelp.waitFor()
+            assertTrue("convbin -h oväntat svar: $convOut", convOut.contains("convbin"))
+
+            val rtkHelp = ProcessBuilder(rnx2rtkp.absolutePath, "-?").redirectErrorStream(true).start()
+            val rtkOut = rtkHelp.inputStream.bufferedReader().readText()
+            rtkHelp.waitFor()
+            assertTrue("rnx2rtkp -? oväntat svar: $rtkOut", rtkOut.contains("rnx2rtkp"))
+        } finally {
+            tmpDir.deleteRecursively()
+        }
+    }
 }
+

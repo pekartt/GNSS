@@ -74,6 +74,15 @@
                     android:layout_marginTop="6dp"
                     android:text="@string/btn_ntrip"
                     android:textSize="15sp" />
+
+                <com.google.android.material.button.MaterialButton
+                    android:id="@+id/btnPostProcess"
+                    style="@style/Widget.Material3.Button.TonalButton"
+                    android:layout_width="match_parent"
+                    android:layout_height="52dp"
+                    android:layout_marginTop="6dp"
+                    android:text="@string/btn_post_process"
+                    android:textSize="15sp" />
             </LinearLayout>
 
             <!-- Statuskort -->
