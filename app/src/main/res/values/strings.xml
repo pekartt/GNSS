@@ -86,4 +86,5 @@
     <string name="dialog_stop_ubx_title">Stoppa UBX-loggning?</string>
     <string name="btn_stop">Stoppa</string>
     <string name="dialog_reset_title">Nollställ medelvärde?</string>
+    <string name="dialog_exit_title">Avsluta appen?</string>
 </resources>

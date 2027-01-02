@@ -128,6 +128,17 @@ class UbxRawLogger {
     }
 
     /**
+     * Tömmer bufferten till disk utan att stänga filen (t.ex. när appen läggs i bakgrunden).
+     */
+    fun flush() {
+        synchronized(lock) {
+            val out = outputStream ?: return
+            runCatching { out.flush() }
+            lastFlushMs = System.currentTimeMillis()
+        }
+    }
+
+    /**
      * Avslutar och stänger aktiv .ubx-fil på ett säkert sätt. Returnerar slutstatistik
      * om en loggning var aktiv, annars null.
      */
@@ -197,7 +208,7 @@ class UbxRawLogger {
     companion object {
         private const val SUB_FOLDER = "GnssNtrip"
         private const val BUFFER_SIZE_BYTES = 16 * 1024
-        private const val FLUSH_INTERVAL_MS = 2_000L
+        private const val FLUSH_INTERVAL_MS = 1_000L
 
         private val fileNameFormatter: DateTimeFormatter =
             DateTimeFormatter.ofPattern("yyyyMMdd_HHmmss", Locale.US).withZone(ZoneOffset.UTC)

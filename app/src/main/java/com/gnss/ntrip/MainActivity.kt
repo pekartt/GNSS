@@ -42,6 +42,7 @@ import com.gnss.ntrip.geodesy.AntennaPcoMatch
 import com.gnss.ntrip.geodesy.GeodeticCoordinate
 import com.gnss.ntrip.geodesy.Swen17GeoidModel
 import com.gnss.ntrip.geodesy.Sweref99TmConverter
+import com.gnss.ntrip.geodesy.Sweref99TmPosition
 import com.gnss.ntrip.geodesy.TargetDistanceCalculator
 import com.gnss.ntrip.geotorget.GeotorgetStacClient
 import com.gnss.ntrip.geotorget.JonosfarDirektClient
@@ -108,6 +109,9 @@ class MainActivity : AppCompatActivity() {
     private var latestGga: GgaData? = null
 
     @Volatile
+    private var latestSwerefPosition: Sweref99TmPosition? = null
+
+    @Volatile
     private var latestFixQuality: Int? = null
 
     @Volatile
@@ -123,6 +127,8 @@ class MainActivity : AppCompatActivity() {
     private val ortoHalfSpansMeters = doubleArrayOf(5.0, 10.0, 15.0, 30.0, 60.0, 150.0, 300.0, 600.0)
     private var ortoZoomIndex: Int = 2 // Standard: 15 m halvradie (30 × 30 m)
     private var ortoFetchJob: Job? = null
+    private var hasAutoFetchedOrtofoto: Boolean = false
+    private var lastOrtoAutoFetchFailed: Boolean = false
 
     private var jonosfarFetchJob: Job? = null
     private var lastJonosfarSuccessMs: Long = 0L
@@ -344,7 +350,7 @@ class MainActivity : AppCompatActivity() {
         }
 
         binding.btnExit.setOnClickListener {
-            exitApplication()
+            confirmExitApplication()
         }
     }
 
@@ -417,7 +423,10 @@ class MainActivity : AppCompatActivity() {
 
     private fun requestManualOrtofotoUpdate() {
         val cur = positionAverager.current()
-        if (cur == null) {
+        val fallbackPos = latestSwerefPosition
+        val targetN = cur?.meanNorthing ?: fallbackPos?.northing
+        val targetE = cur?.meanEasting ?: fallbackPos?.easting
+        if (targetN == null || targetE == null) {
             Toast.makeText(this, "Väntar på GNSS-position först.", Toast.LENGTH_SHORT).show()
             return
         }
@@ -427,7 +436,39 @@ class MainActivity : AppCompatActivity() {
             showSettingsDialog()
             return
         }
-        fetchOrtofoto(cur.meanNorthing, cur.meanEasting)
+        hasAutoFetchedOrtofoto = true
+        lastOrtoAutoFetchFailed = false
+        fetchOrtofoto(targetN, targetE, isAutoFetch = false)
+    }
+
+    private fun maybeAutoFetchInitialOrtofoto(northing: Double, easting: Double) {
+        if (hasAutoFetchedOrtofoto) return
+        if (binding.ortofotoMapView.currentTile() != null) {
+            hasAutoFetchedOrtofoto = true
+            return
+        }
+        if (ortoFetchJob?.isActive == true) return
+        val gt = settingsRepository.loadGeotorget()
+        if (!gt.hasCredentials) return
+
+        hasAutoFetchedOrtofoto = true
+        lastOrtoAutoFetchFailed = false
+        fetchOrtofoto(northing, easting, isAutoFetch = true)
+    }
+
+    private fun retryAutoOrtofotoIfNeeded() {
+        if (!lastOrtoAutoFetchFailed) return
+        if (binding.ortofotoMapView.currentTile() != null) {
+            lastOrtoAutoFetchFailed = false
+            return
+        }
+        if (ortoFetchJob?.isActive == true) return
+        val pos = latestSwerefPosition ?: return
+        val gt = settingsRepository.loadGeotorget()
+        if (!gt.hasCredentials) return
+
+        lastOrtoAutoFetchFailed = false
+        fetchOrtofoto(pos.northing, pos.easting, isAutoFetch = true)
     }
 
     private fun updateOrtofotoIdleMessage() {
@@ -435,7 +476,7 @@ class MainActivity : AppCompatActivity() {
         if (binding.ortofotoMapView.currentTile() == null) {
             binding.ortofotoMapView.setStatusMessage(
                 if (gt.hasCredentials) {
-                    "Tryck på 'Hämta ortofoto' för att hämta ortofoto i SWEREF 99 TM"
+                    "Hämtar ortofoto automatiskt vid första GNSS-position (tryck 'Hämta ortofoto' för att uppdatera)"
                 } else {
                     "Ange inloggning till Geotorget under Inställningar för Ortofoto Nedladdning (SWEREF 99 TM)"
                 }
@@ -443,7 +484,11 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    private fun fetchOrtofoto(centerNorthing: Double, centerEasting: Double) {
+    private fun fetchOrtofoto(
+        centerNorthing: Double,
+        centerEasting: Double,
+        isAutoFetch: Boolean = false
+    ) {
         val gt = settingsRepository.loadGeotorget()
         if (!gt.hasCredentials) {
             binding.ortofotoMapView.setStatusMessage("Ange användarnamn och lösenord till Geotorget i Inställningar")
@@ -469,12 +514,19 @@ class MainActivity : AppCompatActivity() {
             binding.btnOrtofoto.isEnabled = true
 
             result.onSuccess { tile ->
+                lastOrtoAutoFetchFailed = false
+                hasAutoFetchedOrtofoto = true
                 binding.ortofotoMapView.setTile(tile)
                 val latest = positionAverager.current()
                 if (latest != null) {
                     binding.ortofotoMapView.setMeanPosition(latest.meanNorthing, latest.meanEasting)
+                } else {
+                    binding.ortofotoMapView.setMeanPosition(centerNorthing, centerEasting)
                 }
             }.onFailure { err ->
+                if (isAutoFetch && binding.ortofotoMapView.currentTile() == null) {
+                    lastOrtoAutoFetchFailed = true
+                }
                 binding.ortofotoMapView.setStatusMessage(
                     "Ortofoto: ${err.message ?: "Kunde inte hämtas från Geotorget"}"
                 )
@@ -502,6 +554,7 @@ class MainActivity : AppCompatActivity() {
                 runOnUiThread {
                     if (!isDestroyed && !isFinishing) {
                         requestJonosfarUpdate(force = false, networkJustBecameAvailable = true)
+                        retryAutoOrtofotoIfNeeded()
                     }
                 }
             }
@@ -514,6 +567,7 @@ class MainActivity : AppCompatActivity() {
                     runOnUiThread {
                         if (!isDestroyed && !isFinishing) {
                             requestJonosfarUpdate(force = false, networkJustBecameAvailable = true)
+                            retryAutoOrtofotoIfNeeded()
                         }
                     }
                 }
@@ -856,6 +910,9 @@ class MainActivity : AppCompatActivity() {
                 updateJonosfarIdleUi()
                 if (latestGga != null && gtUser.isNotBlank() && gtPass.isNotBlank()) {
                     requestJonosfarUpdate(force = true)
+                    latestSwerefPosition?.let { pos ->
+                        maybeAutoFetchInitialOrtofoto(pos.northing, pos.easting)
+                    }
                 }
 
                 Toast.makeText(this, "Inställningar sparade", Toast.LENGTH_SHORT).show()
@@ -1444,6 +1501,7 @@ class MainActivity : AppCompatActivity() {
             basePcoUpM = activePco?.upMeters ?: 0.0,
             roverAntennaHeightM = currentRoverHeightM
         )
+        latestSwerefPosition = pos
 
         val isInsideSwen17 = pos.geoidUndulation != null ||
             (model?.getGeoidUndulation(gga.latitudeDeg, gga.longitudeDeg) != null)
@@ -1466,6 +1524,7 @@ class MainActivity : AppCompatActivity() {
             binding.etCurrentHeight.setText(String.format(Locale.US, "%.3f m", pos.rh2000Height))
             updateDopSolutionUi()
             requestJonosfarUpdate(force = false)
+            maybeAutoFetchInitialOrtofoto(pos.northing, pos.easting)
 
             if (includeInAverage && avg != null) {
                 binding.etNorthing.setText(String.format(Locale.US, "%.3f m", avg.meanNorthing))
@@ -1569,21 +1628,39 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    private fun confirmResetAverages() {
+    private fun buildResetDialogMessage(): String {
         val count = positionAverager.current()?.sampleCount ?: 0
-        val message = if (count > 0) {
+        return if (count > 0) {
             "Är du säker på att du vill nollställa medelvärdet ($count mätningar) och alla plottade punkter?"
         } else {
             "Är du säker på att du vill nollställa medelvärdesbildningen?"
         }
-        MaterialAlertDialogBuilder(this)
+    }
+
+    private fun confirmResetAverages() {
+        var refreshJob: Job? = null
+        val dialog = MaterialAlertDialogBuilder(this)
             .setTitle(R.string.dialog_reset_title)
-            .setMessage(message)
+            .setMessage(buildResetDialogMessage())
             .setPositiveButton(R.string.btn_reset) { _, _ ->
                 resetAverages()
             }
             .setNegativeButton(R.string.btn_cancel, null)
-            .show()
+            .create()
+
+        dialog.setOnShowListener {
+            refreshJob = lifecycleScope.launch {
+                while (dialog.isShowing) {
+                    delay(DIALOG_LIVE_REFRESH_MS)
+                    if (!dialog.isShowing || isFinishing || isDestroyed) break
+                    dialog.setMessage(buildResetDialogMessage())
+                }
+            }
+        }
+        dialog.setOnDismissListener {
+            refreshJob?.cancel()
+        }
+        dialog.show()
     }
 
     private fun resetAverages() {
@@ -1603,25 +1680,45 @@ class MainActivity : AppCompatActivity() {
         Toast.makeText(this, "Medelvärden och plottade punkter nollställda", Toast.LENGTH_SHORT).show()
     }
 
-    private fun confirmStopUbxLogging() {
-        val stats = ubxRawLogger.currentStats()
+    private fun buildStopUbxDialogMessage(stats: UbxLogStats): String {
         val elapsedSec = ((System.currentTimeMillis() - stats.startedAtMs).coerceAtLeast(0L)) / 1000L
         val dur = formatElapsedDuration(elapsedSec)
         val sizeText = UbxRawLogger.formatByteCount(stats.totalBytes)
-        MaterialAlertDialogBuilder(this)
+        return "Är du säker på att du vill stoppa pågående UBX-loggning?\n\n" +
+            "Fil: ${stats.fileName}\n" +
+            "Tid: $dur • ${stats.totalFrames} paket ($sizeText)"
+    }
+
+    private fun confirmStopUbxLogging() {
+        var refreshJob: Job? = null
+        val dialog = MaterialAlertDialogBuilder(this)
             .setTitle(R.string.dialog_stop_ubx_title)
-            .setMessage(
-                "Är du säker på att du vill stoppa pågående UBX-loggning?\n\n" +
-                    "Fil: ${stats.fileName}\n" +
-                    "Tid: $dur • ${stats.totalFrames} paket ($sizeText)"
-            )
+            .setMessage(buildStopUbxDialogMessage(ubxRawLogger.currentStats()))
             .setPositiveButton(R.string.btn_stop) { _, _ ->
                 if (ubxRawLogger.isLogging) {
                     stopUbxLogging(showToast = true)
                 }
             }
             .setNegativeButton(R.string.btn_cancel, null)
-            .show()
+            .create()
+
+        dialog.setOnShowListener {
+            refreshJob = lifecycleScope.launch {
+                while (dialog.isShowing) {
+                    delay(DIALOG_LIVE_REFRESH_MS)
+                    if (!dialog.isShowing || isFinishing || isDestroyed) break
+                    if (!ubxRawLogger.isLogging) {
+                        dialog.dismiss()
+                        break
+                    }
+                    dialog.setMessage(buildStopUbxDialogMessage(ubxRawLogger.currentStats()))
+                }
+            }
+        }
+        dialog.setOnDismissListener {
+            refreshJob?.cancel()
+        }
+        dialog.show()
     }
 
     private fun toggleUbxLogging() {
@@ -1726,18 +1823,72 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    private fun buildExitDialogMessage(): String {
+        return if (ubxRawLogger.isLogging) {
+            val stats = ubxRawLogger.currentStats()
+            val elapsedSec = ((System.currentTimeMillis() - stats.startedAtMs).coerceAtLeast(0L)) / 1000L
+            val dur = formatElapsedDuration(elapsedSec)
+            val sizeText = UbxRawLogger.formatByteCount(stats.totalBytes)
+            "Är du säker på att du vill avsluta appen?\n\n" +
+                "Pågående UBX-loggning stoppas och sparas säkert:\n" +
+                "Fil: ${stats.fileName}\n" +
+                "Tid: $dur • ${stats.totalFrames} paket ($sizeText)"
+        } else {
+            "Är du säker på att du vill avsluta appen? Bluetooth och NTRIP kopplas ner."
+        }
+    }
+
+    private fun confirmExitApplication() {
+        var refreshJob: Job? = null
+        val dialog = MaterialAlertDialogBuilder(this)
+            .setTitle(R.string.dialog_exit_title)
+            .setMessage(buildExitDialogMessage())
+            .setPositiveButton(R.string.btn_exit) { _, _ ->
+                exitApplication()
+            }
+            .setNegativeButton(R.string.btn_cancel, null)
+            .create()
+
+        dialog.setOnShowListener {
+            refreshJob = lifecycleScope.launch {
+                while (dialog.isShowing) {
+                    delay(DIALOG_LIVE_REFRESH_MS)
+                    if (!dialog.isShowing || isFinishing || isDestroyed) break
+                    dialog.setMessage(buildExitDialogMessage())
+                }
+            }
+        }
+        dialog.setOnDismissListener {
+            refreshJob?.cancel()
+        }
+        dialog.show()
+    }
+
     private fun exitApplication() {
-        shutdownAllConnections()
+        val stoppedLog = shutdownAllConnections()
+        if (stoppedLog != null) {
+            Toast.makeText(
+                applicationContext,
+                "UBX-logg sparad: ${stoppedLog.displayPath} (${stoppedLog.totalFrames} paket, ${UbxRawLogger.formatByteCount(stoppedLog.totalBytes)})",
+                Toast.LENGTH_LONG
+            ).show()
+        }
         finishAffinity()
     }
 
-    private fun shutdownAllConnections() {
+    private fun shutdownAllConnections(): UbxLogStats? {
         unregisterJonosfarNetworkCallback()
         ortoFetchJob?.cancel()
         jonosfarFetchJob?.cancel()
-        ubxRawLogger.stop()
+        val stoppedLog = ubxRawLogger.stop()
         bleGnssManager.disconnect()
         ntripClient.disconnect()
+        return stoppedLog
+    }
+
+    override fun onStop() {
+        ubxRawLogger.flush()
+        super.onStop()
     }
 
     override fun onDestroy() {
@@ -1748,5 +1899,6 @@ class MainActivity : AppCompatActivity() {
     companion object {
         private const val BLE_SCAN_DURATION_MS = 15_000L
         private const val GGA_UPLINK_INTERVAL_MS = 2_000L
+        private const val DIALOG_LIVE_REFRESH_MS = 500L
     }
 }
