@@ -1710,6 +1710,34 @@ class GnssGeodesyTests {
                 java.io.EOFException("unexpected end of stream")
             )
         )
+
+        // 9. Swepos-matchning: 3-bokstavsprefix (t.ex. MAR6 -> MART) & fallback-lista vid annat stationsnamn
+        val sweposFiles = listOf(
+            "MART00SWE_R_20263640000_01D_30S_MO.crx.gz",
+            "BORA00SWE_R_20263640000_01D_30S_MO.crx.gz",
+            "ONSA00SWE_R_20263640000_01D_30S_MO.crx.gz"
+        )
+        val mar6Fallback = com.gnss.ntrip.ppk.RinexBaseDownloader.filterSweposCandidatesWithFallback(
+            fileNames = sweposFiles,
+            stationQuery = "MAR600SWE",
+            year = 2026,
+            doy = 364,
+            remotePrefix = "/rinex3/2026/364"
+        )
+        assertFalse(mar6Fallback.isStationFallbackList)
+        assertEquals(1, mar6Fallback.candidates.size)
+        assertEquals("MART00SWE_R_20263640000_01D_30S_MO.crx.gz", mar6Fallback.candidates[0].fileName)
+
+        val spt0Fallback = com.gnss.ntrip.ppk.RinexBaseDownloader.filterSweposCandidatesWithFallback(
+            fileNames = sweposFiles,
+            stationQuery = "SPT000SWE",
+            year = 2026,
+            doy = 364,
+            remotePrefix = "/rinex3/2026/364"
+        )
+        assertTrue(spt0Fallback.isStationFallbackList)
+        assertEquals(3, spt0Fallback.candidates.size)
+        assertEquals("/rinex3/2026/364/BORA00SWE_R_20263640000_01D_30S_MO.crx.gz", spt0Fallback.candidates[0].remotePathOrUrl)
     }
 }
 

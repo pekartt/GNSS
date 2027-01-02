@@ -44,6 +44,12 @@ data class RinexDownloadResult(
     val fromCache: Boolean
 )
 
+data class RinexSearchResult(
+    val candidates: List<RinexRemoteCandidate>,
+    val isStationFallbackList: Boolean = false,
+    val diagnosticMessage: String? = null
+)
+
 /**
  * Hämtar dagliga RINEX 3-basfiler (*_MO.crx.gz / *_MO.rnx.gz) automatiskt från:
  * - EUREF (öppen HTTPS utan inloggning, med automatisk failover mellan 3 officiella speglar):
@@ -71,7 +77,7 @@ object RinexBaseDownloader {
     private const val MAX_PROBE_ATTEMPTS = 2
     private const val MAX_HTTP_ATTEMPTS = 3
     private const val MAX_CACHED_FILES = 20
-    private const val HTTP_USER_AGENT = "Mozilla/5.0 (compatible; GnssNtripApp/1.32)"
+    private const val HTTP_USER_AGENT = "Mozilla/5.0 (compatible; GnssNtripApp/1.33)"
 
     private const val MIRROR_EPN_HDC = "EUREF/EPN-HDC"
     private const val MIRROR_BEV = "EUREF/BEV"
@@ -305,6 +311,15 @@ object RinexBaseDownloader {
         )
     }
 
+    internal fun isSupportedRinexObsFileName(upperName: String): Boolean {
+        return upperName.endsWith("_MO.CRX.GZ") ||
+            upperName.endsWith("_MO.RNX.GZ") ||
+            upperName.endsWith("_MO.CRX.ZIP") ||
+            upperName.endsWith("_MO.RNX.ZIP") ||
+            upperName.endsWith("_MO.CRX") ||
+            upperName.endsWith("_MO.RNX")
+    }
+
     /**
      * Filtrerar och rangordnar RINEX 3 observationsfiler (*_MO.crx.gz / *_MO.rnx.gz) för önskad station och dag.
      * Inkluderar både exakt 9-teckensmatch och ev. systerpelare med samma 4-teckens stationsprefix.
@@ -317,7 +332,8 @@ object RinexBaseDownloader {
         source: RinexDownloadSource,
         remotePrefix: String,
         sizeLookup: Map<String, Long> = emptyMap(),
-        mirrorLabel: String = ""
+        mirrorLabel: String = "",
+        remotePathOverride: Map<String, String> = emptyMap()
     ): List<RinexRemoteCandidate> {
         val queryUpper = stationQuery.trim().uppercase(Locale.US)
         if (queryUpper.length < 4) return emptyList()
@@ -326,11 +342,7 @@ object RinexBaseDownloader {
 
         val matched = fileNames.distinct().mapNotNull { name ->
             val upper = name.uppercase(Locale.US)
-            val isMoObs = upper.endsWith("_MO.CRX.GZ") ||
-                upper.endsWith("_MO.RNX.GZ") ||
-                upper.endsWith("_MO.CRX") ||
-                upper.endsWith("_MO.RNX")
-            if (!isMoObs) return@mapNotNull null
+            if (!isSupportedRinexObsFileName(upper)) return@mapNotNull null
             if (!upper.contains(doyTag)) return@mapNotNull null
             if (!upper.startsWith(site4)) return@mapNotNull null
 
@@ -341,7 +353,7 @@ object RinexBaseDownloader {
                 stationPart.startsWith(queryUpper)
             }
 
-            val fullRemote = if (remotePrefix.endsWith("/")) {
+            val fullRemote = remotePathOverride[name] ?: if (remotePrefix.endsWith("/")) {
                 "$remotePrefix$name"
             } else {
                 "$remotePrefix/$name"
@@ -366,8 +378,112 @@ object RinexBaseDownloader {
     }
 
     /**
+     * Swepos-specifik matchning i 3 steg:
+     * 1. Exakt 9-teckens / 4-teckens stationsmatch (t.ex. ONSA00SWE).
+     * 2. Om 4:e tecknet är en siffra (EUREF-kod som MAR6, VIS0, SUN6, NOR7, LOV6...) och ingen exakt
+     *    träff hittades: prova 3-bokstavsprefix (t.ex. MAR* -> MART00SWE, VIS* -> VISB00SWE).
+     * 3. Om fortfarande ingen träff: returnera samtliga observationsfiler för dagen så användaren
+     *    kan söka och välja bland alla Swepos-stationer i en dialog.
+     */
+    internal fun filterSweposCandidatesWithFallback(
+        fileNames: List<String>,
+        stationQuery: String,
+        year: Int,
+        doy: Int,
+        remotePrefix: String,
+        sizeLookup: Map<String, Long> = emptyMap(),
+        remotePathOverride: Map<String, String> = emptyMap()
+    ): RinexSearchResult {
+        val exactOrSite4 = filterAndRankCandidates(
+            fileNames = fileNames,
+            stationQuery = stationQuery,
+            year = year,
+            doy = doy,
+            source = RinexDownloadSource.SWEPOS_SFTP,
+            remotePrefix = remotePrefix,
+            sizeLookup = sizeLookup,
+            remotePathOverride = remotePathOverride
+        )
+        if (exactOrSite4.isNotEmpty()) {
+            return RinexSearchResult(candidates = exactOrSite4, isStationFallbackList = false)
+        }
+
+        val queryUpper = stationQuery.trim().uppercase(Locale.US)
+        val site4 = queryUpper.take(4)
+        val doyTag = String.format(Locale.US, "%04d%03d", year, doy)
+
+        val allObsForDay = fileNames.distinct().mapNotNull { name ->
+            val upper = name.uppercase(Locale.US)
+            if (!isSupportedRinexObsFileName(upper)) return@mapNotNull null
+            if (!upper.contains(doyTag)) return@mapNotNull null
+            val fullRemote = remotePathOverride[name] ?: if (remotePrefix.endsWith("/")) {
+                "$remotePrefix$name"
+            } else {
+                "$remotePrefix/$name"
+            }
+            RinexRemoteCandidate(
+                fileName = name,
+                remotePathOrUrl = fullRemote,
+                source = RinexDownloadSource.SWEPOS_SFTP,
+                isExactStationMatch = false,
+                sizeBytes = sizeLookup[name] ?: -1L
+            )
+        }.sortedWith(
+            compareBy<RinexRemoteCandidate> { it.stationId9() }
+                .thenByDescending { it.fileName.uppercase(Locale.US).contains("_01D_") }
+                .thenByDescending { it.fileName.uppercase(Locale.US).contains("_R_") }
+                .thenBy { it.fileName }
+        )
+
+        if (allObsForDay.isEmpty()) {
+            val sample = fileNames.filter { it != "." && it != ".." }.take(5).joinToString(", ")
+            val diag = if (sample.isNotEmpty()) {
+                "Katalogen $remotePrefix hittades på Swepos (${fileNames.size} objekt), men inga RINEX 3-observationsfiler (*_MO.*) för $doyTag. Exempel: $sample"
+            } else {
+                "Katalogen $remotePrefix på Swepos var tom."
+            }
+            return RinexSearchResult(candidates = emptyList(), diagnosticMessage = diag)
+        }
+
+        // Steg 2: 3-bokstavsprefix för EUREF-namn där 4:e tecknet är en siffra (t.ex. MAR6 -> MART)
+        if (site4.length == 4 && site4[3].isDigit()) {
+            val site3 = site4.take(3)
+            val prefix3 = allObsForDay.filter { it.fileName.uppercase(Locale.US).startsWith(site3) }
+            if (prefix3.isNotEmpty()) {
+                return RinexSearchResult(candidates = prefix3, isStationFallbackList = false)
+            }
+        }
+
+        // Steg 3: Visa sökbar lista över alla Swepos-stationer som finns denna dag
+        return RinexSearchResult(
+            candidates = allObsForDay,
+            isStationFallbackList = true
+        )
+    }
+
+    /**
      * Söker efter tillgängliga basfiler på vald server (EUREF med automatisk reservspegel, eller Swepos SFTP).
      */
+    suspend fun searchCandidates(
+        source: RinexDownloadSource,
+        stationQuery: String,
+        dateUtc: LocalDate,
+        sweposCredentials: Pair<String, String>? = null,
+        onStatus: ((String) -> Unit)? = null
+    ): RinexSearchResult {
+        currentCoroutineContext().ensureActive()
+        return when (source) {
+            RinexDownloadSource.EUREF_BKG -> RinexSearchResult(
+                candidates = findEurefCandidates(stationQuery, dateUtc, onStatus)
+            )
+            RinexDownloadSource.SWEPOS_SFTP -> {
+                val creds = sweposCredentials
+                    ?: error("Ange användarnamn och lösenord för Swepos under Inställningar.")
+                findSweposSftpCandidates(stationQuery, dateUtc, creds.first, creds.second, onStatus)
+            }
+        }
+    }
+
     suspend fun findCandidates(
         source: RinexDownloadSource,
         stationQuery: String,
@@ -375,15 +491,7 @@ object RinexBaseDownloader {
         sweposCredentials: Pair<String, String>? = null,
         onStatus: ((String) -> Unit)? = null
     ): List<RinexRemoteCandidate> {
-        currentCoroutineContext().ensureActive()
-        return when (source) {
-            RinexDownloadSource.EUREF_BKG -> findEurefCandidates(stationQuery, dateUtc, onStatus)
-            RinexDownloadSource.SWEPOS_SFTP -> {
-                val creds = sweposCredentials
-                    ?: error("Ange användarnamn och lösenord för Swepos under Inställningar.")
-                findSweposSftpCandidates(stationQuery, dateUtc, creds.first, creds.second)
-            }
-        }
+        return searchCandidates(source, stationQuery, dateUtc, sweposCredentials, onStatus).candidates
     }
 
     /**
@@ -885,15 +993,48 @@ object RinexBaseDownloader {
         }
     }
 
+    private fun sftpJoin(base: String, child: String): String {
+        val cleanBase = base.trimEnd('/')
+        val cleanChild = child.trimStart('/')
+        return if (cleanBase.isEmpty()) "/$cleanChild" else "$cleanBase/$cleanChild"
+    }
+
+    private fun tryListSftpDir(
+        channel: ChannelSftp,
+        dirPath: String,
+        restorePwd: String
+    ): Pair<String, List<ChannelSftp.LsEntry>>? {
+        return try {
+            channel.cd(dirPath)
+            val canonical = runCatching { channel.pwd() }.getOrDefault(dirPath)
+            @Suppress("UNCHECKED_CAST")
+            val raw = channel.ls(".") as? java.util.Vector<ChannelSftp.LsEntry>
+            runCatching { channel.cd(restorePwd) }
+            if (raw != null) Pair(canonical, raw.toList()) else null
+        } catch (e: SftpException) {
+            runCatching { channel.cd(restorePwd) }
+            if (e.id == ChannelSftp.SSH_FX_NO_SUCH_FILE || e.id == ChannelSftp.SSH_FX_FAILURE) {
+                null
+            } else {
+                throw e
+            }
+        }
+    }
+
     private suspend fun findSweposSftpCandidates(
         stationQuery: String,
         dateUtc: LocalDate,
         username: String,
-        password: String
-    ): List<RinexRemoteCandidate> {
+        password: String,
+        onStatus: ((String) -> Unit)?
+    ): RinexSearchResult {
         val year = dateUtc.year
+        val year2 = String.format(Locale.US, "%02d", year % 100)
         val doy = dateUtc.dayOfYear
+        val doy3 = String.format(Locale.US, "%03d", doy)
         val relDir = buildSweposDirectoryPath(year, doy)
+
+        onStatus?.invoke("Ansluter till Swepos SFTP ($SWEPOS_SFTP_HOST)…")
 
         val jsch = JSch()
         val session = jsch.getSession(username, SWEPOS_SFTP_HOST, SWEPOS_SFTP_PORT).apply {
@@ -912,50 +1053,157 @@ object RinexBaseDownloader {
             channel = session.openChannel("sftp") as ChannelSftp
             channel.connect(CONNECT_TIMEOUT_MS)
 
-            val candidatePaths = listOf(relDir, "/$relDir")
+            val startPwd = runCatching { channel.pwd() }.getOrDefault("/")
+            onStatus?.invoke("Söker i $relDir på Swepos…")
+
+            // 1. Snabb väg: prova direkt mot de vanligaste sökvägarna via cd + ls(".") (tål symlinks)
+            val directPaths = linkedSetOf(
+                relDir,
+                "/$relDir",
+                "RINEX3/$year/$doy3",
+                "/RINEX3/$year/$doy3",
+                "rinex3/$year2/$doy3",
+                "/rinex3/$year2/$doy3"
+            )
             var resolvedDir: String? = null
             var entries: List<ChannelSftp.LsEntry>? = null
 
-            for (dir in candidatePaths) {
+            for (dir in directPaths) {
                 currentCoroutineContext().ensureActive()
-                try {
-                    @Suppress("UNCHECKED_CAST")
-                    val raw = channel.ls(dir) as? java.util.Vector<ChannelSftp.LsEntry>
-                    if (raw != null) {
-                        resolvedDir = dir
-                        entries = raw.toList()
-                        break
+                val listed = tryListSftpDir(channel, dir, startPwd)
+                if (listed != null) {
+                    resolvedDir = listed.first
+                    entries = listed.second
+                    break
+                }
+            }
+
+            // 2. Dynamisk sökning från SFTP-roten om standardsökvägen inte gav träff
+            var diagnostic: String? = null
+            if (resolvedDir == null || entries == null) {
+                val rootListed = tryListSftpDir(channel, startPwd, startPwd)
+                    ?: tryListSftpDir(channel, "/", startPwd)
+                val rootEntries = rootListed?.second.orEmpty()
+                    .filter { it.filename != null && it.filename != "." && it.filename != ".." }
+                val rootBase = rootListed?.first ?: startPwd
+
+                var rinex3Dir: String? = rootEntries
+                    .firstOrNull { it.filename.equals("rinex3", ignoreCase = true) }
+                    ?.let { sftpJoin(rootBase, it.filename) }
+
+                // Kolla även en nivå ner i ev. underkataloger (t.ex. pub/rinex3, data/rinex3)
+                if (rinex3Dir == null) {
+                    for (entry in rootEntries.take(12)) {
+                        currentCoroutineContext().ensureActive()
+                        if (entry.attrs != null && !entry.attrs.isDir && !entry.attrs.isLink) continue
+                        val subPath = sftpJoin(rootBase, entry.filename)
+                        val subListed = tryListSftpDir(channel, subPath, startPwd) ?: continue
+                        val match = subListed.second.firstOrNull {
+                            it.filename.equals("rinex3", ignoreCase = true)
+                        }
+                        if (match != null) {
+                            rinex3Dir = sftpJoin(subListed.first, match.filename)
+                            break
+                        }
                     }
-                } catch (e: SftpException) {
-                    if (e.id == ChannelSftp.SSH_FX_NO_SUCH_FILE) {
-                        continue
+                }
+
+                if (rinex3Dir != null) {
+                    val yearListed = tryListSftpDir(channel, rinex3Dir, startPwd)
+                    val yearMatch = yearListed?.second.orEmpty().firstOrNull {
+                        it.filename == "$year" || it.filename == year2
                     }
-                    throw e
+                    if (yearMatch != null) {
+                        val yearPath = sftpJoin(yearListed!!.first, yearMatch.filename)
+                        val doyListed = tryListSftpDir(channel, yearPath, startPwd)
+                        val doyMatch = doyListed?.second.orEmpty().firstOrNull {
+                            it.filename == doy3 || it.filename == "$doy"
+                        }
+                        if (doyMatch != null) {
+                            val doyPath = sftpJoin(doyListed!!.first, doyMatch.filename)
+                            val finalListed = tryListSftpDir(channel, doyPath, startPwd)
+                            if (finalListed != null) {
+                                resolvedDir = finalListed.first
+                                entries = finalListed.second
+                            }
+                        } else {
+                            diagnostic = "Katalogen $yearPath finns på Swepos, men dag $doy3 saknas ännu."
+                        }
+                    } else {
+                        val availYears = yearListed?.second.orEmpty()
+                            .mapNotNull { it.filename }
+                            .filter { it != "." && it != ".." }
+                            .sortedDescending()
+                            .take(6)
+                            .joinToString(", ")
+                        diagnostic = "Katalogen $rinex3Dir finns på Swepos, men år $year saknas (tillgängliga: $availYears)."
+                    }
+                } else {
+                    val rootNames = rootEntries.mapNotNull { it.filename }.take(10).joinToString(", ")
+                    diagnostic = if (rootNames.isNotEmpty()) {
+                        "Hittade inte katalogen $relDir på Swepos (rotkatalogen innehåller: $rootNames)."
+                    } else {
+                        "Kunde inte läsa några kataloger på Swepos SFTP (kontrollera behörighet på kontot)."
+                    }
                 }
             }
 
             if (resolvedDir == null || entries == null) {
-                return emptyList()
+                return RinexSearchResult(candidates = emptyList(), diagnosticMessage = diagnostic)
             }
 
             val names = mutableListOf<String>()
             val sizes = HashMap<String, Long>()
+            val pathOverrides = HashMap<String, String>()
+            val subDirs = mutableListOf<String>()
+
             for (e in entries) {
                 val fname = e.filename ?: continue
                 if (fname == "." || fname == "..") continue
-                if (e.attrs != null && e.attrs.isDir) continue
+                if (e.attrs != null && e.attrs.isDir) {
+                    subDirs.add(fname)
+                    continue
+                }
                 names.add(fname)
                 sizes[fname] = e.attrs?.size ?: -1L
             }
 
-            return filterAndRankCandidates(
+            // Om dagskatalogen har underkataloger (t.ex. 30s/ eller obs/) och inga direkta _MO-filer:
+            val hasDirectObs = names.any { isSupportedRinexObsFileName(it.uppercase(Locale.US)) }
+            if (!hasDirectObs && subDirs.isNotEmpty()) {
+                val qUpper = stationQuery.trim().uppercase(Locale.US)
+                val prioritizedSubDirs = subDirs.sortedByDescending { d ->
+                    val du = d.uppercase(Locale.US)
+                    when {
+                        du == qUpper || du == qUpper.take(4) -> 3
+                        du == "30S" || du == "OBS" || du == "CRX" || du == "15S" -> 2
+                        qUpper.length >= 3 && du.startsWith(qUpper.take(3)) -> 1
+                        else -> 0
+                    }
+                }
+                for (sub in prioritizedSubDirs.take(10)) {
+                    currentCoroutineContext().ensureActive()
+                    val subPath = sftpJoin(resolvedDir, sub)
+                    val subListed = tryListSftpDir(channel, subPath, startPwd) ?: continue
+                    for (se in subListed.second) {
+                        val sfname = se.filename ?: continue
+                        if (sfname == "." || sfname == "..") continue
+                        if (se.attrs != null && se.attrs.isDir) continue
+                        names.add(sfname)
+                        sizes[sfname] = se.attrs?.size ?: -1L
+                        pathOverrides[sfname] = sftpJoin(subListed.first, sfname)
+                    }
+                }
+            }
+
+            return filterSweposCandidatesWithFallback(
                 fileNames = names,
                 stationQuery = stationQuery,
                 year = year,
                 doy = doy,
-                source = RinexDownloadSource.SWEPOS_SFTP,
                 remotePrefix = resolvedDir,
-                sizeLookup = sizes
+                sizeLookup = sizes,
+                remotePathOverride = pathOverrides
             )
         } finally {
             runCatching { channel?.disconnect() }

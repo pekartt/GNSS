@@ -3,10 +3,15 @@ package com.gnss.ntrip
 import android.net.Uri
 import android.os.Bundle
 import android.provider.OpenableColumns
+import android.text.Editable
 import android.text.InputType
+import android.text.TextWatcher
 import android.view.View
 import android.widget.ArrayAdapter
 import android.widget.EditText
+import android.widget.LinearLayout
+import android.widget.ListView
+import android.widget.TextView
 import android.widget.Toast
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
@@ -366,8 +371,8 @@ class PostProcessActivity : AppCompatActivity() {
 
         baseDownloadJob = lifecycleScope.launch {
             try {
-                val candidates = withContext(Dispatchers.IO) {
-                    RinexBaseDownloader.findCandidates(
+                val searchResult = withContext(Dispatchers.IO) {
+                    RinexBaseDownloader.searchCandidates(
                         source = source,
                         stationQuery = stationQuery,
                         dateUtc = dateUtc,
@@ -382,20 +387,32 @@ class PostProcessActivity : AppCompatActivity() {
                     )
                 }
 
+                val candidates = searchResult.candidates
                 if (candidates.isEmpty()) {
                     setBaseDownloadingUi(false)
-                    binding.tvBaseFileInfo.text =
-                        "Ingen dygnsfil hittades för $stationQuery (${dateUtc.year} dag $doy3) på ${source.shortLabel}."
+                    val detail = searchResult.diagnosticMessage
+                        ?: "Ingen dygnsfil hittades för $stationQuery (${dateUtc.year} dag $doy3) på ${source.shortLabel}."
+                    binding.tvBaseFileInfo.text = detail
                     binding.tvBaseFileInfo.setTextColor(getColor(R.color.status_warn))
                     Toast.makeText(
                         this@PostProcessActivity,
-                        "Ingen fil hittades för $stationQuery dag $doy3. Dygnsfiler publiceras normalt dagen efter mätningen.",
+                        searchResult.diagnosticMessage
+                            ?: "Ingen fil hittades för $stationQuery dag $doy3. Dygnsfiler publiceras normalt dagen efter mätningen.",
                         Toast.LENGTH_LONG
                     ).show()
                     return@launch
                 }
 
-                if (candidates.size == 1) {
+                if (searchResult.isStationFallbackList) {
+                    setBaseDownloadingUi(false)
+                    showSearchableStationPickerDialog(
+                        candidates = candidates,
+                        stationQuery = stationQuery,
+                        year = dateUtc.year,
+                        doy3 = doy3,
+                        sweposCreds = sweposCreds
+                    )
+                } else if (candidates.size == 1) {
                     downloadCandidateAndSelect(candidates.first(), sweposCreds)
                 } else {
                     setBaseDownloadingUi(false)
@@ -409,6 +426,28 @@ class PostProcessActivity : AppCompatActivity() {
                 Toast.makeText(
                     this@PostProcessActivity,
                     "Kunde inte hämta basfil: $msg",
+                    Toast.LENGTH_LONG
+                ).show()
+            }
+        }
+    }
+
+    private fun launchCandidateDownload(
+        chosen: RinexRemoteCandidate,
+        sweposCreds: Pair<String, String>?
+    ) {
+        baseDownloadJob?.cancel()
+        baseDownloadJob = lifecycleScope.launch {
+            try {
+                downloadCandidateAndSelect(chosen, sweposCreds)
+            } catch (_: CancellationException) {
+                setBaseDownloadingUi(false, "Hämtning av basfil avbröts.")
+            } catch (e: Exception) {
+                val msg = e.message ?: e.javaClass.simpleName
+                setBaseDownloadingUi(false, "Fel: $msg")
+                Toast.makeText(
+                    this@PostProcessActivity,
+                    "Nedladdning misslyckades: $msg",
                     Toast.LENGTH_LONG
                 ).show()
             }
@@ -430,25 +469,94 @@ class PostProcessActivity : AppCompatActivity() {
             .setTitle("Välj basfil ($stationQuery)")
             .setItems(labels) { _, which ->
                 val chosen = candidates.getOrNull(which) ?: return@setItems
-                baseDownloadJob?.cancel()
-                baseDownloadJob = lifecycleScope.launch {
-                    try {
-                        downloadCandidateAndSelect(chosen, sweposCreds)
-                    } catch (_: CancellationException) {
-                        setBaseDownloadingUi(false, "Hämtning av basfil avbröts.")
-                    } catch (e: Exception) {
-                        val msg = e.message ?: e.javaClass.simpleName
-                        setBaseDownloadingUi(false, "Fel: $msg")
-                        Toast.makeText(
-                            this@PostProcessActivity,
-                            "Nedladdning misslyckades: $msg",
-                            Toast.LENGTH_LONG
-                        ).show()
-                    }
-                }
+                launchCandidateDownload(chosen, sweposCreds)
             }
             .setNegativeButton(R.string.btn_cancel, null)
             .show()
+    }
+
+    private fun showSearchableStationPickerDialog(
+        candidates: List<RinexRemoteCandidate>,
+        stationQuery: String,
+        year: Int,
+        doy3: String,
+        sweposCreds: Pair<String, String>?
+    ) {
+        val padPx = (16 * resources.displayMetrics.density).toInt()
+        val container = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(padPx, padPx / 2, padPx, 0)
+        }
+
+        val info = TextView(this).apply {
+            text = "Ingen fil på Swepos började på $stationQuery ($year dag $doy3). " +
+                "Hittade ${candidates.size} Swepos-filer — sök och välj station nedan:"
+            textSize = 13f
+            setTextColor(getColor(R.color.text_secondary))
+        }
+        container.addView(info)
+
+        val searchBox = EditText(this).apply {
+            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_CAP_CHARACTERS
+            hint = "Sök stationskod (t.ex. ONSA, BORA, MART)…"
+            isSingleLine = true
+        }
+        container.addView(searchBox)
+
+        val filtered = candidates.toMutableList()
+        fun formatRow(c: RinexRemoteCandidate): String {
+            val sizePart = if (c.sizeBytes > 0L) " (${UbxRawLogger.formatByteCount(c.sizeBytes)})" else ""
+            return "${c.stationId9()}$sizePart — ${c.fileName}"
+        }
+
+        val adapter = ArrayAdapter(
+            this,
+            android.R.layout.simple_list_item_1,
+            filtered.map { formatRow(it) }.toMutableList()
+        )
+        val listView = ListView(this).apply {
+            this.adapter = adapter
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                (340 * resources.displayMetrics.density).toInt()
+            )
+        }
+        container.addView(listView)
+
+        searchBox.addTextChangedListener(object : TextWatcher {
+            override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) = Unit
+            override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) = Unit
+            override fun afterTextChanged(s: Editable?) {
+                val q = s?.toString().orEmpty().trim().uppercase(Locale.US)
+                filtered.clear()
+                if (q.isEmpty()) {
+                    filtered.addAll(candidates)
+                } else {
+                    filtered.addAll(
+                        candidates.filter {
+                            it.stationId9().contains(q) || it.fileName.uppercase(Locale.US).contains(q)
+                        }
+                    )
+                }
+                adapter.clear()
+                adapter.addAll(filtered.map { formatRow(it) })
+                adapter.notifyDataSetChanged()
+            }
+        })
+
+        val dialog = MaterialAlertDialogBuilder(this)
+            .setTitle("Välj Swepos-station ($year dag $doy3)")
+            .setView(container)
+            .setNegativeButton(R.string.btn_cancel, null)
+            .create()
+
+        listView.setOnItemClickListener { _, _, position, _ ->
+            val chosen = filtered.getOrNull(position) ?: return@setOnItemClickListener
+            dialog.dismiss()
+            launchCandidateDownload(chosen, sweposCreds)
+        }
+
+        dialog.show()
     }
 
     private suspend fun downloadCandidateAndSelect(
