@@ -14,6 +14,7 @@ import android.text.Editable
 import android.text.TextWatcher
 import android.view.LayoutInflater
 import android.view.View
+import android.widget.AdapterView
 import android.widget.ArrayAdapter
 import android.widget.Button
 import android.widget.CheckBox
@@ -32,6 +33,8 @@ import com.gnss.ntrip.ble.BleGnssManager
 import com.gnss.ntrip.data.GeotorgetSettings
 import com.gnss.ntrip.data.NtripSettings
 import com.gnss.ntrip.data.PositionCsvExporter
+import com.gnss.ntrip.data.RinexDownloadSettings
+import com.gnss.ntrip.data.RinexDownloadSource
 import com.gnss.ntrip.data.ScreenOrientationMode
 import com.gnss.ntrip.data.SettingsRepository
 import com.gnss.ntrip.data.UbxLogStats
@@ -713,6 +716,7 @@ class MainActivity : AppCompatActivity() {
     private fun showSettingsDialog() {
         val current = settingsRepository.load()
         val currentGeotorget = settingsRepository.loadGeotorget()
+        val currentRinex = settingsRepository.loadRinexDownload()
         val currentOrientation = settingsRepository.loadScreenOrientation()
         val view = LayoutInflater.from(this).inflate(R.layout.dialog_settings, null)
 
@@ -733,6 +737,37 @@ class MainActivity : AppCompatActivity() {
         // Geotorget-fält (Ortofoto & Jonosfär Direkt)
         val etGtUser = view.findViewById<TextInputEditText>(R.id.etGeotorgetUsername)
         val etGtPass = view.findViewById<TextInputEditText>(R.id.etGeotorgetPassword)
+
+        // Efterberäkning – automatisk RINEX-hämtning (EUREF/BKG eller Swepos SFTP)
+        val spinnerRinexSource = view.findViewById<Spinner>(R.id.spinnerRinexSource)
+        val etRinexStationOverride = view.findViewById<TextInputEditText>(R.id.etRinexStationOverride)
+        val layoutSweposCreds = view.findViewById<View>(R.id.layoutSweposRinexCredentials)
+        val etSweposRinexUser = view.findViewById<TextInputEditText>(R.id.etSweposRinexUsername)
+        val etSweposRinexPass = view.findViewById<TextInputEditText>(R.id.etSweposRinexPassword)
+
+        val rinexSources = RinexDownloadSource.values().toList()
+        spinnerRinexSource.adapter = ArrayAdapter(
+            this,
+            android.R.layout.simple_spinner_item,
+            rinexSources.map { it.label }
+        ).apply {
+            setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item)
+        }
+        spinnerRinexSource.setSelection(rinexSources.indexOf(currentRinex.source).coerceAtLeast(0))
+        etRinexStationOverride.setText(currentRinex.stationOverride)
+        etSweposRinexUser.setText(currentRinex.sweposUsername)
+        etSweposRinexPass.setText(currentRinex.sweposPassword)
+        layoutSweposCreds.visibility =
+            if (currentRinex.source == RinexDownloadSource.SWEPOS_SFTP) View.VISIBLE else View.GONE
+        spinnerRinexSource.onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
+            override fun onItemSelected(parent: AdapterView<*>?, v: View?, pos: Int, id: Long) {
+                val src = rinexSources.getOrNull(pos) ?: RinexDownloadSource.EUREF_BKG
+                layoutSweposCreds.visibility =
+                    if (src == RinexDownloadSource.SWEPOS_SFTP) View.VISIBLE else View.GONE
+            }
+
+            override fun onNothingSelected(parent: AdapterView<*>?) = Unit
+        }
 
         // Skärmorientering
         val spinnerOrientation = view.findViewById<Spinner>(R.id.spinnerScreenOrientation)
@@ -867,6 +902,11 @@ class MainActivity : AppCompatActivity() {
 
                 val gtUser = etGtUser.text?.toString().orEmpty().trim()
                 val gtPass = etGtPass.text?.toString().orEmpty()
+                val selectedRinexSource = rinexSources.getOrNull(spinnerRinexSource.selectedItemPosition)
+                    ?: RinexDownloadSource.EUREF_BKG
+                val rinexStationOverride = etRinexStationOverride.text?.toString().orEmpty().trim()
+                val sweposRinexUser = etSweposRinexUser.text?.toString().orEmpty().trim()
+                val sweposRinexPass = etSweposRinexPass.text?.toString().orEmpty()
                 val selectedOrientation = orientationModes.getOrNull(spinnerOrientation.selectedItemPosition)
                     ?: ScreenOrientationMode.AUTO
 
@@ -902,6 +942,14 @@ class MainActivity : AppCompatActivity() {
                         stacUrl = GeotorgetSettings.DEFAULT_STAC_URL,
                         username = gtUser,
                         password = gtPass
+                    )
+                )
+                settingsRepository.saveRinexDownload(
+                    RinexDownloadSettings(
+                        source = selectedRinexSource,
+                        stationOverride = rinexStationOverride,
+                        sweposUsername = sweposRinexUser,
+                        sweposPassword = sweposRinexPass
                     )
                 )
                 settingsRepository.saveScreenOrientation(selectedOrientation)

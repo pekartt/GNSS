@@ -41,6 +41,27 @@ data class GeotorgetSettings(
     }
 }
 
+enum class RinexDownloadSource(val key: String, val label: String, val shortLabel: String) {
+    EUREF_BKG("euref_bkg", "EUREF / BKG (öppen HTTPS)", "EUREF/BKG"),
+    SWEPOS_SFTP("swepos_sftp", "Swepos (SFTP – Swepos-konto)", "Swepos");
+
+    companion object {
+        fun fromKey(key: String?): RinexDownloadSource {
+            return values().firstOrNull { it.key == key } ?: EUREF_BKG
+        }
+    }
+}
+
+data class RinexDownloadSettings(
+    val source: RinexDownloadSource = RinexDownloadSource.EUREF_BKG,
+    val stationOverride: String = "",
+    val sweposUsername: String = "",
+    val sweposPassword: String = ""
+) {
+    val hasOwnSweposCredentials: Boolean
+        get() = sweposUsername.isNotBlank() && sweposPassword.isNotBlank()
+}
+
 class SettingsRepository(context: Context) {
 
     private val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
@@ -52,6 +73,7 @@ class SettingsRepository(context: Context) {
     private fun migrateLegacyPasswordsIfNeeded() {
         readSecret(KEY_PASSWORD)
         readSecret(KEY_GT_PASSWORD)
+        readSecret(KEY_RINEX_SWEPOS_PASSWORD)
     }
 
     private fun readSecret(key: String): String {
@@ -109,6 +131,24 @@ class SettingsRepository(context: Context) {
             .putString(KEY_GT_STAC_URL, settings.stacUrl.trim())
             .putString(KEY_GT_USERNAME, settings.username.trim())
             .putString(KEY_GT_PASSWORD, encryptForStorage(settings.password))
+            .apply()
+    }
+
+    fun loadRinexDownload(): RinexDownloadSettings {
+        return RinexDownloadSettings(
+            source = RinexDownloadSource.fromKey(prefs.getString(KEY_RINEX_SOURCE, null)),
+            stationOverride = prefs.getString(KEY_RINEX_STATION_OVERRIDE, "").orEmpty(),
+            sweposUsername = prefs.getString(KEY_RINEX_SWEPOS_USERNAME, "").orEmpty(),
+            sweposPassword = readSecret(KEY_RINEX_SWEPOS_PASSWORD)
+        )
+    }
+
+    fun saveRinexDownload(settings: RinexDownloadSettings) {
+        prefs.edit()
+            .putString(KEY_RINEX_SOURCE, settings.source.key)
+            .putString(KEY_RINEX_STATION_OVERRIDE, settings.stationOverride.trim().uppercase())
+            .putString(KEY_RINEX_SWEPOS_USERNAME, settings.sweposUsername.trim())
+            .putString(KEY_RINEX_SWEPOS_PASSWORD, encryptForStorage(settings.sweposPassword))
             .apply()
     }
 
@@ -187,6 +227,11 @@ class SettingsRepository(context: Context) {
         private const val KEY_GT_STAC_URL = "geotorget_stac_url"
         private const val KEY_GT_USERNAME = "geotorget_username"
         private const val KEY_GT_PASSWORD = "geotorget_password"
+
+        private const val KEY_RINEX_SOURCE = "rinex_download_source"
+        private const val KEY_RINEX_STATION_OVERRIDE = "rinex_station_override"
+        private const val KEY_RINEX_SWEPOS_USERNAME = "rinex_swepos_username"
+        private const val KEY_RINEX_SWEPOS_PASSWORD = "rinex_swepos_password"
 
         private const val KEY_SCREEN_ORIENTATION = "screen_orientation"
 

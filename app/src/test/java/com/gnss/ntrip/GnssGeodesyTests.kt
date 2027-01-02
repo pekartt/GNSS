@@ -1502,5 +1502,124 @@ class GnssGeodesyTests {
             com.gnss.ntrip.ppk.PpkEngine.ubxContainsNavigationData(gzOut.toByteArray().inputStream())
         )
     }
+
+    @Test
+    fun testRinexBaseDownloaderParsingAndRanking() {
+        // 1. Datum -> år & dag på året (DOY) ur .ubx- och RINEX-filnamn
+        val d1 = com.gnss.ntrip.ppk.RinexBaseDownloader.parseDateFromRoverName("20261230_101500.ubx")
+        assertNotNull(d1)
+        assertEquals(2026, d1!!.year)
+        assertEquals(364, d1.dayOfYear)
+
+        val d2 = com.gnss.ntrip.ppk.RinexBaseDownloader.parseDateFromRoverName("2024-03-01_test.ubx")
+        assertNotNull(d2)
+        assertEquals(2024, d2!!.year)
+        assertEquals(61, d2.dayOfYear) // 2024 är skottår
+
+        val d3 = com.gnss.ntrip.ppk.RinexBaseDownloader.parseDateFromRoverName("ONSA00SWE_R_20260020000_01D_30S_MO.rnx")
+        assertNotNull(d3)
+        assertEquals(2026, d3!!.year)
+        assertEquals(2, d3.dayOfYear)
+
+        assertNull(com.gnss.ntrip.ppk.RinexBaseDownloader.parseDateFromRoverName("min_matning.ubx"))
+
+        // 2. Stationskod ur NTRIP-mountpoint (9 tecken + siffra, 9 tecken, nätverks-RTK filtreras bort)
+        assertEquals(
+            "ONSA00SWE",
+            com.gnss.ntrip.ppk.RinexBaseDownloader.extractStationCodeFromMountpoint("ONSA00SWE0")
+        )
+        assertEquals(
+            "MAR600SWE",
+            com.gnss.ntrip.ppk.RinexBaseDownloader.extractStationCodeFromMountpoint("mar600swe0")
+        )
+        assertEquals(
+            "SPT000SWE",
+            com.gnss.ntrip.ppk.RinexBaseDownloader.extractStationCodeFromMountpoint("SPT000SWE")
+        )
+        assertNull(com.gnss.ntrip.ppk.RinexBaseDownloader.extractStationCodeFromMountpoint("MSM_GNSS"))
+        assertNull(com.gnss.ntrip.ppk.RinexBaseDownloader.extractStationCodeFromMountpoint("RTCM3_GNSS"))
+        assertNull(com.gnss.ntrip.ppk.RinexBaseDownloader.extractStationCodeFromMountpoint("VRS_RTCM3"))
+
+        // Manuell överstyrning tar alltid företräde (och strippar ev. avslutande mountpoint-siffra)
+        assertEquals(
+            "ONS000SWE",
+            com.gnss.ntrip.ppk.RinexBaseDownloader.resolveEffectiveStation("ONS000SWE0", "MSM_GNSS")
+        )
+        assertEquals(
+            "ONSA00SWE",
+            com.gnss.ntrip.ppk.RinexBaseDownloader.resolveEffectiveStation("", "ONSA00SWE0")
+        )
+
+        // 3. URL & katalogsökvägar för EUREF/BKG och Swepos SFTP
+        assertEquals(
+            "https://igs.bkg.bund.de/root_ftp/EUREF/obs/2026/364/",
+            com.gnss.ntrip.ppk.RinexBaseDownloader.buildBkgDirectoryUrl(2026, 364)
+        )
+        assertEquals(
+            "https://igs.bkg.bund.de/root_ftp/EUREF/obs/2026/002/",
+            com.gnss.ntrip.ppk.RinexBaseDownloader.buildBkgDirectoryUrl(2026, 2)
+        )
+        assertEquals(
+            "rinex3/2026/364",
+            com.gnss.ntrip.ppk.RinexBaseDownloader.buildSweposDirectoryPath(2026, 364)
+        )
+
+        // 4. HTML-katalogtolkning & rangordning av kandidater (inkl. systerpelare 01SWE)
+        val sampleHtml = """
+            <html><body>
+            <a href="../">Parent Directory</a>
+            <a href="ONSA00SWE_R_20263640000_01D_MN.rnx.gz">MN</a>
+            <a href="ONSA01SWE_R_20263640000_01D_30S_MO.crx.gz">MO 01</a>
+            <a href="ONSA00SWE_S_20263640000_01D_30S_MO.crx.gz">MO 00 S</a>
+            <a href="ONSA00SWE_R_20263640000_01D_30S_MO.crx.gz">MO 00 R</a>
+            <a href="MAR600SWE_R_20263640000_01D_30S_MO.crx.gz">MAR6</a>
+            </body></html>
+        """.trimIndent()
+        val links = com.gnss.ntrip.ppk.RinexBaseDownloader.parseHtmlDirectoryLinks(sampleHtml)
+        val candidates = com.gnss.ntrip.ppk.RinexBaseDownloader.filterAndRankCandidates(
+            fileNames = links,
+            stationQuery = "ONSA00SWE",
+            year = 2026,
+            doy = 364,
+            source = com.gnss.ntrip.data.RinexDownloadSource.EUREF_BKG,
+            remotePrefix = "https://igs.bkg.bund.de/root_ftp/EUREF/obs/2026/364/"
+        )
+        // Ska bara ta med ONSA* _MO-filer (ej MN, ej MAR6), med exakt ONSA00SWE _R_ först
+        assertEquals(3, candidates.size)
+        assertEquals("ONSA00SWE_R_20263640000_01D_30S_MO.crx.gz", candidates[0].fileName)
+        assertTrue(candidates[0].isExactStationMatch)
+        assertEquals("ONSA00SWE_S_20263640000_01D_30S_MO.crx.gz", candidates[1].fileName)
+        assertTrue(candidates[1].isExactStationMatch)
+        assertEquals("ONSA01SWE_R_20263640000_01D_30S_MO.crx.gz", candidates[2].fileName)
+        assertFalse(candidates[2].isExactStationMatch)
+
+        // 5. Swepos-inloggning: egna uppgifter först, fallback till NTRIP bara för Swepos-host
+        val ntripSwepos = com.gnss.ntrip.data.NtripSettings(
+            casterHost = "nrtk-swepos.lm.se",
+            username = "ntrip_user",
+            password = "ntrip_pass"
+        )
+        val ntripEuref = com.gnss.ntrip.data.NtripSettings(
+            casterHost = "euref-ip.net",
+            username = "euref_user",
+            password = "euref_pass"
+        )
+        val emptySwepos = com.gnss.ntrip.data.RinexDownloadSettings(
+            source = com.gnss.ntrip.data.RinexDownloadSource.SWEPOS_SFTP
+        )
+        val ownSwepos = emptySwepos.copy(sweposUsername = "portal_user", sweposPassword = "portal_pass")
+
+        assertEquals(
+            Pair("portal_user", "portal_pass"),
+            com.gnss.ntrip.ppk.RinexBaseDownloader.resolveSweposCredentials(ownSwepos, ntripSwepos)
+        )
+        assertEquals(
+            Pair("ntrip_user", "ntrip_pass"),
+            com.gnss.ntrip.ppk.RinexBaseDownloader.resolveSweposCredentials(emptySwepos, ntripSwepos)
+        )
+        assertNull(
+            com.gnss.ntrip.ppk.RinexBaseDownloader.resolveSweposCredentials(emptySwepos, ntripEuref)
+        )
+    }
 }
 

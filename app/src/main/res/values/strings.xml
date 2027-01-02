@@ -98,8 +98,14 @@
     <string name="ppk_btn_pick_base">Välj basfil (.crx / .rnx / .gz / .zip)</string>
     <string name="ppk_btn_pick_nav">Välj navigationsfil (valfri)</string>
     <string name="ppk_btn_clear">Rensa</string>
+    <string name="ppk_btn_download_base">Hämta basfil automatiskt</string>
     <string name="ppk_settings_section">3. Beräkningsinställningar</string>
     <string name="ppk_btn_run">Beräkna position</string>
     <string name="ppk_result_section">Resultat (SWEREF 99 TM &amp; RH 2000)</string>
     <string name="ppk_btn_save_csv">Spara resultat till CSV</string>
+
+    <string name="section_rinex_download">Efterberäkning – automatisk RINEX-hämtning</string>
+    <string name="hint_rinex_station_override">Basstation för RINEX (valfritt, t.ex. ONSA00SWE)</string>
+    <string name="hint_rinex_swepos_user">Swepos-användarnamn (Tjänsteportal)</string>
+    <string name="hint_rinex_swepos_pass">Swepos-lösenord (Tjänsteportal)</string>
 </resources>
