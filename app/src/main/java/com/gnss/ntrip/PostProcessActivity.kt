@@ -371,7 +371,14 @@ class PostProcessActivity : AppCompatActivity() {
                         source = source,
                         stationQuery = stationQuery,
                         dateUtc = dateUtc,
-                        sweposCredentials = sweposCreds
+                        sweposCredentials = sweposCreds,
+                        onStatus = { statusMsg ->
+                            runOnUiThread {
+                                if (!isDestroyed && !isFinishing) {
+                                    binding.tvBaseFileInfo.text = statusMsg
+                                }
+                            }
+                        }
                     )
                 }
 
@@ -449,7 +456,7 @@ class PostProcessActivity : AppCompatActivity() {
         sweposCreds: Pair<String, String>?
     ) {
         val cacheDir = File(filesDir, "ppk_base_cache")
-        setBaseDownloadingUi(true, "Laddar ner ${candidate.fileName}…")
+        setBaseDownloadingUi(true, "Laddar ner ${candidate.fileName} (${candidate.displayOrigin()})…")
 
         val result = withContext(Dispatchers.IO) {
             var lastUiUpdateMs = 0L
@@ -486,7 +493,7 @@ class PostProcessActivity : AppCompatActivity() {
         val originLabel = if (result.fromCache) {
             "lokal cache"
         } else {
-            "hämtad från ${result.candidate.source.shortLabel}"
+            "hämtad från ${result.candidate.displayOrigin()}"
         }
         binding.tvBaseFileInfo.text = "Vald: ${result.candidate.fileName} ($sizePart) • $originLabel"
         binding.tvBaseFileInfo.setTextColor(getColor(R.color.status_ok))

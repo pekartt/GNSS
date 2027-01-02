@@ -42,7 +42,7 @@ data class GeotorgetSettings(
 }
 
 enum class RinexDownloadSource(val key: String, val label: String, val shortLabel: String) {
-    EUREF_BKG("euref_bkg", "EUREF / BKG (öppen HTTPS)", "EUREF/BKG"),
+    EUREF_BKG("euref_bkg", "EUREF (Belgien, Österrike & Tyskland – HTTPS)", "EUREF"),
     SWEPOS_SFTP("swepos_sftp", "Swepos (SFTP – Swepos-konto)", "Swepos");
 
     companion object {

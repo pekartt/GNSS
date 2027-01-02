@@ -1626,6 +1626,90 @@ class GnssGeodesyTests {
         assertEquals("ONSA00SWE_R_20263640000_01D_30S_MO.crx.gz", probes[0])
         assertEquals("ONSA00SWE_S_20263640000_01D_30S_MO.crx.gz", probes[1])
         assertEquals("ONSA00SWE_R_20263640000_01D_30S_MO.rnx.gz", probes[2])
+
+        // 7. EPN-HDC (Belgien) & BEV (Österrike) speglar
+        assertEquals(
+            "https://gnss.bev.gv.at/at.gv.bev.dc/data/obs/2026/364/",
+            com.gnss.ntrip.ppk.RinexBaseDownloader.buildBevDirectoryUrl(2026, 364)
+        )
+        assertEquals(
+            "https://epncb.oma.be/pub/RINEX/2026/364/",
+            com.gnss.ntrip.ppk.RinexBaseDownloader.buildEpncbDirectoryUrl(2026, 364)
+        )
+        assertEquals(
+            "https://gnss.be/pub/RINEX/2026/002/",
+            com.gnss.ntrip.ppk.RinexBaseDownloader.buildGnssBeDirectoryUrl(2026, 2)
+        )
+        assertEquals(
+            "https://gnss.be/api/v1/epn/station-data/ONSA00SWE?rinexVersion=latest&startDate=2026-12-30&endDate=2026-12-30",
+            com.gnss.ntrip.ppk.RinexBaseDownloader.buildGnssBeStationApiUrl(
+                "onsa00swe",
+                java.time.LocalDate.of(2026, 12, 30)
+            )
+        )
+
+        val apiJson = """
+            [
+              {
+                "DOY": 364,
+                "date": "2026-12-30",
+                "filename": "onsa3640.26d.Z",
+                "rinexVersion": "2",
+                "stationId": "ONSA00SWE",
+                "url": "https://epncb.oma.be/pub/RINEX/2026/364/onsa3640.26d.Z",
+                "year": 2026
+              },
+              {
+                "DOY": 364,
+                "date": "2026-12-30",
+                "filename": "ONSA00SWE_R_20263640000_01D_MN.rnx.gz",
+                "rinexVersion": "3",
+                "stationId": "ONSA00SWE",
+                "url": "https://epncb.oma.be/pub/RINEX/2026/364/ONSA00SWE_R_20263640000_01D_MN.rnx.gz",
+                "year": 2026
+              },
+              {
+                "DOY": 364,
+                "date": "2026-12-30",
+                "filename": "ONSA00SWE_R_20263640000_01D_30S_MO.crx.gz",
+                "rinexVersion": "3",
+                "stationId": "ONSA00SWE",
+                "url": "https://epncb.oma.be/pub/RINEX/2026/364/ONSA00SWE_R_20263640000_01D_30S_MO.crx.gz",
+                "year": 2026
+              }
+            ]
+        """.trimIndent()
+        val apiCandidates = com.gnss.ntrip.ppk.RinexBaseDownloader.parseGnssBeApiJson(
+            jsonBody = apiJson,
+            stationQuery = "ONSA00SWE",
+            year = 2026,
+            doy = 364
+        )
+        assertEquals(1, apiCandidates.size)
+        assertEquals("ONSA00SWE_R_20263640000_01D_30S_MO.crx.gz", apiCandidates[0].fileName)
+        assertEquals(
+            "https://epncb.oma.be/pub/RINEX/2026/364/ONSA00SWE_R_20263640000_01D_30S_MO.crx.gz",
+            apiCandidates[0].remotePathOrUrl
+        )
+        assertEquals("EUREF/EPN-HDC", apiCandidates[0].displayOrigin())
+        assertTrue(apiCandidates[0].isExactStationMatch)
+
+        // 8. Snabb host-down-detektering (ska ge snabb failover vid ConnectException / timeout)
+        assertTrue(
+            com.gnss.ntrip.ppk.RinexBaseDownloader.isFastFailHostError(
+                java.net.ConnectException("failed to connect to igs.bkg.bund.de/141.74.68.53:443")
+            )
+        )
+        assertTrue(
+            com.gnss.ntrip.ppk.RinexBaseDownloader.isFastFailHostError(
+                java.net.SocketTimeoutException("connect timed out")
+            )
+        )
+        assertFalse(
+            com.gnss.ntrip.ppk.RinexBaseDownloader.isFastFailHostError(
+                java.io.EOFException("unexpected end of stream")
+            )
+        )
     }
 }
 
